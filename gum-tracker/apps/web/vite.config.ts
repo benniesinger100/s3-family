@@ -8,7 +8,7 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: 'script', // external registerSW.js keeps the CSP free of inline scripts
-      includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'icons/favicon-32.png', 'fonts/*.woff2'],
+      includeAssets: ['favicon-v2.svg', 'icons/apple-touch-icon-v2.png', 'icons/favicon-v2-32.png', 'fonts/*.woff2'],
       manifest: {
         id: '/',
         name: 'Gum Tracker',
@@ -19,12 +19,14 @@ export default defineConfig({
         scope: '/',
         display: 'standalone',
         orientation: 'portrait',
-        theme_color: '#0f8a71',
-        background_color: '#f3faf7',
+        // Match the app icon: the gum stick's blue, and the icon's light-blue field for the splash screen.
+        theme_color: '#2052AC',
+        background_color: '#EAF7FF',
         icons: [
-          { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-          { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-          { src: '/icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          // Versioned names: iOS and Android cache icons by URL. See scripts/gen-icons.mjs.
+          { src: '/icons/icon-v2-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/icons/icon-v2-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: '/icons/maskable-v2-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },
       workbox: {

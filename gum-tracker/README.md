@@ -62,6 +62,8 @@ All paths below are relative to `gum-tracker/`. Run every command from there unl
 
 ```
 apps/web/            React + Vite + TypeScript PWA (the dashboard); vercel.json lives here
+  icons-src/         gum-stick.svg, the app icon master (drawn by scripts/draw-icon.mjs)
+  public/icons/      generated icons, versioned (…-v2…) so phones fetch new artwork
 packages/stats/      shared stats and time-zone math, with unit tests
 supabase/
   migrations/        schema gum: tables, RLS, grants, rate limit; Realtime in its own file
@@ -103,6 +105,8 @@ npm run e2e          # sign-in screen in Chromium against a mocked Supabase (no 
 ```
 
 `npm run e2e` builds the dashboard into `apps/web/dist-e2e`, serves it, and drives the sign-in screen in a real browser. It needs Playwright with Chromium, installed locally or globally: `npm i -g playwright && npx playwright install chromium`.
+
+**Changing the app icon.** Edit `apps/web/scripts/draw-icon.mjs`, bump `V` in `apps/web/scripts/gen-icons.mjs`, and run `npm run icons -w @gum/web` (needs Playwright with Chromium). It redraws `icons-src/gum-stick.svg` and writes the favicon, the 180px Apple touch icon, the 192 and 512 PWA icons, and a maskable 512 whose artwork it shrinks into the 40% safe-zone circle. Then point `index.html` and the manifest in `vite.config.ts` at the new file names and delete the old ones.
 
 If you edit `packages/stats/src/stats.ts`, run `npm run sync:stats`. `npm test` fails if the function's copy is out of date.
 
@@ -218,6 +222,8 @@ You need three values. All except the token are shown on the dashboard under **P
 1. In **Safari**, open the dashboard URL.
 2. Tap **Share** > **Add to Home Screen**. Keep **Open as Web App** on, then tap **Add**.
 3. Open **Gum** from the Home Screen.
+
+The icon is a blue stick of gum sliding out of its wrapper. iOS copies the icon when you add the app and never refreshes it, so after an icon change, delete **Gum** from the Home Screen and add it again. Deleting it also clears its sign-in, so first check the dashboard isn't showing **Offline · N waiting**, then sign in again after re-adding.
 
 ### 2. Sign in
 
@@ -374,6 +380,7 @@ curl -s -X POST "$FUNCTION_URL/log" -H "Authorization: Bearer $GUM_API_TOKEN" \
 | "That isn't the sign-in link" | A different link was copied. In the email, touch and hold **Sign in**, then **Copy Link**. |
 | "That email has no account here" when signing in | Sign-ups are disabled and that email has no account. Use your own email, or re-enable sign-ups temporarily. |
 | Dashboard shows **Offline · N waiting** | Those pieces are saved on the phone and sync automatically when you're back online. |
+| Home Screen still shows the old icon | iOS keeps the icon from when you added the app. Delete **Gum** from the Home Screen, then in Safari add the dashboard again. |
 | Everything fails after a week away | Supabase paused the Free project. Restore it in the Supabase dashboard. |
 | `server_misconfigured` | A function secret is missing or malformed. Re-run `scripts/rotate-token.sh --owner … --origin …`. |
 
