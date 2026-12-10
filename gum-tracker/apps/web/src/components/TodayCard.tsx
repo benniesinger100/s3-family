@@ -17,7 +17,7 @@ export function TodayCard({ summary, loading, onLimit }: Props) {
         <h2 id="today-h" className="card-title">
           Today
         </h2>
-        {!loading && <span className={`pill ${over ? 'pill-pink' : 'pill-mint'}`}>{status}</span>}
+        {!loading && <span className={`pill ${over ? 'pill-alert' : 'pill-brand'}`}>{status}</span>}
       </div>
       <div className="today-count">
         <span className="today-num">{loading ? '–' : count}</span>

@@ -11,7 +11,7 @@ function plural(n: number) {
   return `${n} piece${n === 1 ? '' : 's'}`;
 }
 
-/** 14-day columns with a dashed daily-limit line; pink columns are over the limit. */
+/** 14-day columns with a dashed daily-limit line; coral columns are over the limit. */
 export function Chart14({ series, limit, today }: { series: DayCount[]; limit: number; today: string }) {
   const [active, setActive] = useState<number | null>(null);
   const n = series.length;

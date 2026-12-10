@@ -74,13 +74,13 @@ export function Dashboard({ session }: { session: Session }) {
   }
 
   const statusPill = !gum.online ? (
-    <span className="pill pill-pink">
+    <span className="pill pill-alert">
       <CloudOffIcon width={16} height={16} /> Offline{gum.queuedCount ? ` · ${gum.queuedCount} waiting` : ''}
     </span>
   ) : gum.queuedCount ? (
     <span className="pill pill-soft">Syncing {gum.queuedCount}…</span>
   ) : gum.realtime === 'live' ? (
-    <span className="pill pill-mint">
+    <span className="pill pill-brand">
       <span className="live-dot" aria-hidden="true" /> Live
     </span>
   ) : null;

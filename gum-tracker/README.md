@@ -3,9 +3,11 @@
 A personal tool for cutting back on chewing gum. Tap once on your iPhone to log a piece, glance at a widget for today's count and the time since your last piece, and use the dashboard for history and trends. Built for exactly one user (you).
 
 <p>
-  <img src="docs/dashboard-light.png" width="260" alt="Dashboard, light mode: timer since last piece, New piece button, today 6 of 8, trends">
-  <img src="docs/dashboard-dark.png" width="260" alt="Dashboard, dark mode">
+  <img src="docs/dashboard.png" width="260" alt="Dashboard: timer since last piece, the light-blue New piece button with the blue gum stick, today 6 of 8, trends">
+  <img src="docs/dashboard-trends.png" width="260" alt="Dashboard further down: pieces per day for 14 days with one day over the limit in coral, time of day, history">
 </p>
+
+The dashboard is always dark, in the app icon's colours: deep navy, the gum's vibrant blue and its frost light blue, with coral for days over your limit.
 <img src="docs/widget-preview.png" width="420" alt="Scriptable widget preview: small and medium sizes, light and dark, over limit in pink, offline with a Stale mark">
 
 *Widget preview rendered from `widgets/gum-widget.js` with a mock of Scriptable's API; on the phone it uses the iOS system rounded font.*
@@ -62,7 +64,8 @@ All paths below are relative to `gum-tracker/`. Run every command from there unl
 
 ```
 apps/web/            React + Vite + TypeScript PWA (the dashboard); vercel.json lives here
-  icons-src/         gum-stick.svg, the app icon master (drawn by scripts/draw-icon.mjs)
+  icons-src/         gum-stick.svg, the app icon master (drawn by scripts/draw-icon.mjs, which
+                     also draws src/assets/gum-mark.svg, the same stick used inside the app)
   public/icons/      generated icons, versioned (…-v2…) so phones fetch new artwork
 packages/stats/      shared stats and time-zone math, with unit tests
 supabase/
@@ -106,7 +109,7 @@ npm run e2e          # sign-in screen in Chromium against a mocked Supabase (no 
 
 `npm run e2e` builds the dashboard into `apps/web/dist-e2e`, serves it, and drives the sign-in screen in a real browser. It needs Playwright with Chromium, installed locally or globally: `npm i -g playwright && npx playwright install chromium`.
 
-**Changing the app icon.** Edit `apps/web/scripts/draw-icon.mjs`, bump `V` in `apps/web/scripts/gen-icons.mjs`, and run `npm run icons -w @gum/web` (needs Playwright with Chromium). It redraws `icons-src/gum-stick.svg` and writes the favicon, the 180px Apple touch icon, the 192 and 512 PWA icons, and a maskable 512 whose artwork it shrinks into the 40% safe-zone circle. Then point `index.html` and the manifest in `vite.config.ts` at the new file names and delete the old ones.
+**Changing the app icon.** Edit `apps/web/scripts/draw-icon.mjs`, bump `V` in `apps/web/scripts/gen-icons.mjs`, and run `npm run icons -w @gum/web` (needs Playwright with Chromium). It redraws `icons-src/gum-stick.svg` and the in-app mark `src/assets/gum-mark.svg`, and writes the favicon, the 180px Apple touch icon, the 192 and 512 PWA icons, and a maskable 512 whose artwork it shrinks into the 40% safe-zone circle. Then point `index.html` and the manifest in `vite.config.ts` at the new file names and delete the old ones.
 
 If you edit `packages/stats/src/stats.ts`, run `npm run sync:stats`. `npm test` fails if the function's copy is out of date.
 

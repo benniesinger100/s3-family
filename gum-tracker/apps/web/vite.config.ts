@@ -19,9 +19,9 @@ export default defineConfig({
         scope: '/',
         display: 'standalone',
         orientation: 'portrait',
-        // Match the app icon: the gum stick's blue, and the icon's light-blue field for the splash screen.
-        theme_color: '#2052AC',
-        background_color: '#EAF7FF',
+        // The app's deep navy (from the icon), so the status bar and splash screen blend into the dark app.
+        theme_color: '#06101F',
+        background_color: '#06101F',
         icons: [
           // Versioned names: iOS and Android cache icons by URL. See scripts/gen-icons.mjs.
           { src: '/icons/icon-v2-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },

@@ -3,7 +3,7 @@ import { busiestHour, busiestHourSentence, hourLabel } from '@gum/stats';
 
 const TICKS = [0, 6, 12, 18];
 
-/** 24 cells, one per hour of the day; darker mint = more pieces (last 30 days). */
+/** 24 cells, one per hour of the day; stronger blue = more pieces (last 30 days). */
 export function HourStrip({ hist }: { hist: number[] }) {
   const [active, setActive] = useState<number | null>(null);
   const max = Math.max(...hist, 0);
@@ -17,13 +17,13 @@ export function HourStrip({ hist }: { hist: number[] }) {
       <div className="hours-wrap">
         <div className="hours" role="img" aria-label={sentence}>
           {hist.map((c, h) => {
-            // Sequential single-hue ramp: 0 → surface tint, max → full mint.
+            // Sequential single-hue ramp: 0 → surface tint, max → full brand blue.
             const strength = max ? 14 + Math.round((c / max) * 86) : 0;
             return (
               <div
                 key={h}
                 className={`hour ${c === 0 ? 'is-zero' : ''} ${active === h ? 'is-active' : ''}`}
-                style={c ? { background: `color-mix(in srgb, var(--mint) ${strength}%, var(--surface-2))` } : undefined}
+                style={c ? { background: `color-mix(in srgb, var(--brand) ${strength}%, var(--surface-2))` } : undefined}
                 tabIndex={0}
                 aria-label={`${hourLabel(h)}: ${c} piece${c === 1 ? '' : 's'}`}
                 onPointerEnter={() => setActive(h)}

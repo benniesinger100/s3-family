@@ -3,7 +3,7 @@
 // Supabase mocked at the network layer. No real project is touched and no email is sent.
 //
 //   npm run e2e                      (from gum-tracker/)
-//   E2E_SHOTS=/some/dir npm run e2e  also saves 390px light/dark screenshots of the "paste the link" step
+//   E2E_SHOTS=/some/dir npm run e2e  also saves a 390px screenshot of the "paste the link" step
 //
 // Needs Playwright and its Chromium, found locally or globally:
 //   npm i -g playwright && npx playwright install chromium
@@ -182,11 +182,8 @@ try {
   if (process.env.E2E_SHOTS) {
     const t = await openPage(browser);
     await toLinkStep(t.page);
-    for (const scheme of ['light', 'dark']) {
-      await t.page.emulateMedia({ colorScheme: scheme });
-      await t.page.waitForTimeout(400); // let colour transitions finish
-      await t.page.screenshot({ path: path.join(process.env.E2E_SHOTS, `signin-link-step-${scheme}.png`) });
-    }
+    await t.page.waitForTimeout(400); // let colour transitions finish
+    await t.page.screenshot({ path: path.join(process.env.E2E_SHOTS, 'signin-link-step.png') });
     await t.ctx.close();
     console.log(`  saved screenshots to ${process.env.E2E_SHOTS}`);
   }

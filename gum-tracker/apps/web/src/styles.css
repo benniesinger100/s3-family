@@ -12,40 +12,26 @@
 }
 
 :root {
-  color-scheme: light;
-  --mint: #0f8a71; /* brand: fills, bars, primary button */
-  --mint-ink: #0b6c58; /* mint text on light surfaces */
-  --mint-soft: #d3f1e7;
-  --pink: #e0457f; /* accent: over limit */
-  --pink-ink: #b8285e;
-  --pink-soft: #fbe0ea;
-  --bg: #f3faf7;
-  --surface: #ffffff;
-  --surface-2: #ecf6f2;
-  --text: #11261f;
-  --muted: #587069;
-  --border: #d8ebe4;
-  --shadow: 0 1px 2px rgb(16 50 40 / 0.06), 0 8px 24px -12px rgb(16 50 40 / 0.18);
+  /* Always dark. Colours come from the app icon: deep navy, the gum's vibrant blue, its frost
+     light-blue highlight and cool grey. A muted coral marks "over the limit" and errors. */
+  color-scheme: dark;
+  --brand: #2f6bd2; /* fills, bars, primary button: the gum's lit face */
+  --brand-ink: #8fd3ff; /* brand text and icons on dark surfaces: the frost highlight */
+  --brand-soft: #16335f; /* tracks, rings, pills */
+  --frost: #d6eeff; /* the icon's light-blue field: the big New piece button */
+  --alert: #c94848; /* over the limit, delete, error toasts */
+  --alert-ink: #ff8f87;
+  --alert-soft: #3a1b2b;
+  --bg: #06101f;
+  --surface: #0b1d38;
+  --surface-2: #12284a;
+  --text: #eaf4ff;
+  --muted: #9fb2cc;
+  --border: #1d3a63;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 12px 30px -14px rgb(0 0 0 / 0.75);
   --radius: 22px;
   --font-display: 'Fredoka', ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
   --font-text: 'Nunito Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --mint-ink: #4fd1ae;
-    --mint-soft: #133b31;
-    --pink-ink: #ff86b0;
-    --pink-soft: #45182b;
-    --bg: #0b1613;
-    --surface: #12211d;
-    --surface-2: #1a2f29;
-    --text: #e5f3ee;
-    --muted: #93ada5;
-    --border: #22403a;
-    --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 10px 28px -14px rgb(0 0 0 / 0.6);
-  }
 }
 
 * {
@@ -87,7 +73,7 @@ textarea {
   color: inherit;
 }
 :focus-visible {
-  outline: 3px solid color-mix(in srgb, var(--pink) 70%, transparent);
+  outline: 3px solid color-mix(in srgb, var(--brand-ink) 75%, transparent);
   outline-offset: 2px;
 }
 .muted {
@@ -111,7 +97,7 @@ textarea {
   flex: 1;
 }
 .error {
-  color: var(--pink-ink);
+  color: var(--alert-ink);
   font-weight: 700;
   margin: 0;
 }
@@ -138,7 +124,7 @@ textarea {
   font-family: var(--font-display);
   font-weight: 600;
   font-size: 20px;
-  color: var(--mint-ink);
+  color: var(--brand-ink);
 }
 .layout {
   display: grid;
@@ -169,7 +155,7 @@ textarea {
   margin: 0 auto 12px;
   padding: 10px 14px;
   border-radius: 14px;
-  background: var(--pink-soft);
+  background: var(--alert-soft);
   color: var(--text);
   display: flex;
   align-items: center;
@@ -202,13 +188,13 @@ textarea {
   font-weight: 800;
   white-space: nowrap;
 }
-.pill-mint {
-  background: var(--mint-soft);
-  color: var(--mint-ink);
+.pill-brand {
+  background: var(--brand-soft);
+  color: var(--brand-ink);
 }
-.pill-pink {
-  background: var(--pink-soft);
-  color: var(--pink-ink);
+.pill-alert {
+  background: var(--alert-soft);
+  color: var(--alert-ink);
 }
 .pill-soft {
   background: var(--surface-2);
@@ -218,8 +204,8 @@ textarea {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--mint);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mint) 25%, transparent);
+  background: var(--brand);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 25%, transparent);
 }
 
 .btn {
@@ -243,7 +229,7 @@ textarea {
   cursor: default;
 }
 .btn-primary {
-  background: var(--mint);
+  background: var(--brand);
   color: #fff;
 }
 .btn-secondary {
@@ -253,16 +239,16 @@ textarea {
 }
 .btn-ghost {
   background: transparent;
-  color: var(--mint-ink);
+  color: var(--brand-ink);
   padding: 0 10px;
 }
 .btn-danger {
-  background: var(--pink);
+  background: var(--alert);
   color: #fff;
 }
 .btn-danger-ghost {
   background: transparent;
-  color: var(--pink-ink);
+  color: var(--alert-ink);
   padding: 0 10px;
 }
 .button-row {
@@ -341,15 +327,15 @@ textarea {
   place-items: center;
   align-content: center;
   gap: 6px;
-  color: #fff;
+  color: #0b1f3a;
   font-family: var(--font-display);
   font-weight: 600;
   font-size: 25px;
-  background: radial-gradient(circle at 32% 26%, #1fae8f 0%, var(--mint) 55%, #0b7560 100%);
+  background: radial-gradient(circle at 32% 26%, #f6fbff 0%, var(--frost) 52%, #a9dbff 100%);
   box-shadow:
-    0 0 0 10px var(--mint-soft),
-    0 16px 30px -12px rgb(15 138 113 / 0.7),
-    inset 0 -6px 0 rgb(0 0 0 / 0.12);
+    0 0 0 10px var(--brand-soft),
+    0 18px 36px -14px rgb(143 211 255 / 0.5),
+    inset 0 -6px 0 rgb(11 31 58 / 0.14);
   transition:
     transform 0.1s ease,
     box-shadow 0.2s;
@@ -362,9 +348,9 @@ textarea {
 }
 .new-piece.is-over {
   box-shadow:
-    0 0 0 10px var(--pink-soft),
-    0 16px 30px -12px rgb(15 138 113 / 0.7),
-    inset 0 -6px 0 rgb(0 0 0 / 0.12);
+    0 0 0 10px color-mix(in srgb, var(--alert) 55%, var(--surface)),
+    0 18px 36px -14px rgb(143 211 255 / 0.5),
+    inset 0 -6px 0 rgb(11 31 58 / 0.14);
 }
 
 /* ------------------------------------------------------------ today */
@@ -386,27 +372,27 @@ textarea {
   font-weight: 500;
 }
 .today.is-over .today-num {
-  color: var(--pink-ink);
+  color: var(--alert-ink);
 }
 .meter {
   height: 14px;
   border-radius: 999px;
-  background: var(--mint-soft);
+  background: var(--brand-soft);
   overflow: hidden;
 }
 .meter-fill {
   height: 100%;
   border-radius: 999px;
-  background: var(--mint);
+  background: var(--brand);
   transition:
     width 0.35s ease,
     background-color 0.2s;
 }
 .today.is-over .meter {
-  background: var(--pink-soft);
+  background: var(--alert-soft);
 }
 .today.is-over .meter-fill {
-  background: var(--pink);
+  background: var(--alert);
 }
 .limit-row {
   margin-top: 14px;
@@ -457,10 +443,10 @@ textarea {
   font-weight: 500;
 }
 .figure-value.good {
-  color: var(--mint-ink);
+  color: var(--brand-ink);
 }
 .figure-value.bad {
-  color: var(--pink-ink);
+  color: var(--alert-ink);
 }
 .figure-sub {
   font-size: 13px;
@@ -498,11 +484,11 @@ textarea {
   opacity: 0.55;
 }
 .bar {
-  fill: var(--mint);
+  fill: var(--brand);
   transition: opacity 0.15s;
 }
 .bar-over {
-  fill: var(--pink);
+  fill: var(--alert);
 }
 .bar-g {
   outline: none;
@@ -553,7 +539,7 @@ textarea {
 }
 .table-view summary {
   cursor: pointer;
-  color: var(--mint-ink);
+  color: var(--brand-ink);
   font-weight: 800;
   min-height: 44px;
   display: flex;
@@ -596,7 +582,7 @@ textarea {
   height: 6px;
   margin-left: -3px;
   border-radius: 50%;
-  background: var(--pink);
+  background: var(--alert);
 }
 .hour-tip {
   top: 0;
@@ -637,7 +623,7 @@ textarea {
   color: var(--muted);
 }
 .day-count.is-over {
-  color: var(--pink-ink);
+  color: var(--alert-ink);
 }
 .piece-list {
   list-style: none;
@@ -704,7 +690,7 @@ textarea {
   font-weight: 700;
 }
 .counter.is-over {
-  color: var(--pink-ink);
+  color: var(--alert-ink);
 }
 input[type='email'],
 input[type='text'],
@@ -730,9 +716,9 @@ textarea {
 }
 input:focus,
 textarea:focus {
-  border-color: var(--mint);
+  border-color: var(--brand);
   outline: none;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mint) 25%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 25%, transparent);
 }
 .code-input {
   font-family: var(--font-display) !important;
@@ -787,7 +773,7 @@ textarea:focus {
   border-radius: 10px;
 }
 .copied {
-  color: var(--mint-ink);
+  color: var(--brand-ink);
   font-weight: 900;
 }
 .import-summary {
@@ -808,7 +794,7 @@ textarea:focus {
   box-shadow: 0 24px 60px -20px rgb(0 0 0 / 0.45);
 }
 .modal::backdrop {
-  background: rgb(5 20 16 / 0.45);
+  background: rgb(2 8 20 / 0.6);
   backdrop-filter: blur(2px);
 }
 .modal-body {
@@ -853,7 +839,7 @@ textarea:focus {
   animation: toast-in 0.18s ease-out;
 }
 .toast-error {
-  background: var(--pink-ink);
+  background: var(--alert);
   color: #fff;
 }
 .toast-msg {
@@ -927,7 +913,7 @@ textarea:focus {
 }
 .signin-title {
   font-size: 30px;
-  color: var(--mint-ink);
+  color: var(--brand-ink);
 }
 .pulse {
   animation: pulse 1.2s ease-in-out infinite;

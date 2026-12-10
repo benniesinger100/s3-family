@@ -1,4 +1,5 @@
 import type { SVGProps } from 'react';
+import gumMarkUrl from '../assets/gum-mark.svg';
 
 const base = (p: SVGProps<SVGSVGElement>) => ({
   width: 24,
@@ -40,18 +41,10 @@ export const CloudOffIcon = (p: SVGProps<SVGSVGElement>) => (
   </svg>
 );
 
-/** The gum-stick mark used in the header and on the big button. */
-export const GumMark = ({ size = 28, ...p }: SVGProps<SVGSVGElement> & { size?: number }) => (
-  <svg width={size} height={size} viewBox="0 0 512 512" aria-hidden="true" {...p}>
-    <g transform="rotate(-35 256 256)">
-      <rect x="196" y="74" width="120" height="364" rx="24" fill="#e0457f" />
-      <rect x="214" y="96" width="20" height="132" rx="10" fill="#ff9cc0" opacity="0.85" />
-      <path
-        d="M182 262 l19 -16 l19 16 l19 -16 l19 16 l19 -16 l19 16 l19 -16 l19 16 V 426 a26 26 0 0 1 -26 26 H 208 a26 26 0 0 1 -26 -26 Z"
-        fill="#ffffff"
-      />
-      <rect x="182" y="330" width="152" height="44" fill="#bfeee0" />
-      <circle cx="258" cy="352" r="12" fill="#0f8a71" />
-    </g>
-  </svg>
+/**
+ * The gum-stick mark used in the header, on sign-in and on the big button: the app icon's blue
+ * stick and wrapper without its background (src/assets/gum-mark.svg, drawn by scripts/draw-icon.mjs).
+ */
+export const GumMark = ({ size = 28, className }: { size?: number; className?: string }) => (
+  <img src={gumMarkUrl} width={size} height={size} alt="" aria-hidden="true" draggable={false} className={className} />
 );
