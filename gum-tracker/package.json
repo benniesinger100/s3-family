@@ -1,0 +1,33 @@
+{
+  "name": "gum-tracker",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/stats",
+    "apps/web"
+  ],
+  "scripts": {
+    "test": "npm run check:stats-sync && vitest run",
+    "test:watch": "vitest",
+    "typecheck": "npm run typecheck -w @gum/stats && npm run typecheck -w @gum/web",
+    "sync:stats": "node scripts/sync-stats.mjs",
+    "check:stats-sync": "node scripts/sync-stats.mjs --check",
+    "dev": "npm run dev -w @gum/web",
+    "build": "npm run build -w @gum/web",
+    "preview": "npm run preview -w @gum/web",
+    "deploy:function": "npm run sync:stats && supabase functions deploy gum --no-verify-jwt --use-api",
+    "deploy:web": "cd .. && vercel deploy --prod",
+    "token:rotate": "bash scripts/rotate-token.sh",
+    "auth:configure": "node scripts/configure-auth.mjs",
+    "db:apply": "node scripts/apply-migrations.mjs",
+    "db:expose": "node scripts/expose-schema.mjs",
+    "check:s3": "node scripts/s3-isolation-check.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,29 @@
+# dependencies & builds
+node_modules/
+dist/
+dev-dist/
+*.tsbuildinfo
+coverage/
+
+# secrets: never commit
+.env
+.env.*
+!.env.example
+supabase/functions/.env
+supabase/.env
+*.pem
+*.key
+token.txt
+
+# tooling state
+.vercel/
+supabase/.temp/
+supabase/.branches/
+playwright-report/
+test-results/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json

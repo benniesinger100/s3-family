@@ -1,0 +1,392 @@
+# Gum Tracker
+
+A personal tool for cutting back on chewing gum. Tap once on your iPhone to log a piece, glance at a widget for today's count and the time since your last piece, and use the dashboard for history and trends. Built for exactly one user (you).
+
+<p>
+  <img src="docs/dashboard-light.png" width="260" alt="Dashboard, light mode: timer since last piece, New piece button, today 6 of 8, trends">
+  <img src="docs/dashboard-dark.png" width="260" alt="Dashboard, dark mode">
+</p>
+<img src="docs/widget-preview.png" width="420" alt="Scriptable widget preview: small and medium sizes, light and dark, over limit in pink, offline with a Stale mark">
+
+*Widget preview rendered from `widgets/gum-widget.js` with a mock of Scriptable's API; on the phone it uses the iOS system rounded font.*
+
+---
+
+## Contents
+
+- [How it fits together](#how-it-fits-together)
+- [Repository layout](#repository-layout)
+- [Local development](#local-development)
+- [Deploy](#deploy)
+- [Disabling public sign-ups](#disabling-public-sign-ups)
+- [Rotating the API token](#rotating-the-api-token)
+- [iPhone setup, step by step](#iphone-setup-step-by-step)
+- [API reference](#api-reference)
+- [Troubleshooting](#troubleshooting)
+- [Security notes](#security-notes)
+- [Phone setup in 10 minutes](#phone-setup-in-10-minutes)
+
+## How it fits together
+
+Gum Tracker lives in `gum-tracker/` inside the S³ repository and shares S³'s Supabase project, but it is fully isolated from S³. Everything it owns is in its own Postgres schema, `gum`. It never reads or changes anything in `public` (S³'s `items` table, its policies, the `notify-moms` function).
+
+```
+ iPhone                                    Supabase (shared with S³)
+ ┌──────────────────────┐  POST /log      ┌────────────────────────────┐
+ │ Shortcut "Log gum"   │ ──────────────▶ │ Edge Function "gum"        │
+ │ (home-screen widget, │  POST /undo     │  · Bearer GUM_API_TOKEN    │
+ │  Back Tap, Action)   │                 │    (constant-time compare) │
+ ├──────────────────────┤  GET /summary   │  · 30 req/min rate limit   │
+ │ Scriptable widget    │ ──────────────▶ │  · service role, scoped to │
+ └──────────────────────┘                 │    GUM_OWNER_USER_ID       │
+                                          └─────────────┬──────────────┘
+ ┌──────────────────────┐  supabase-js    ┌─────────────▼──────────────┐
+ │ Dashboard PWA        │ ◀─────────────▶ │ schema gum (RLS on all):   │
+ │ (Vercel, your login) │  + Realtime     │ pieces, settings,          │
+ └──────────────────────┘                 │ rate_limits                │
+                                          └────────────────────────────┘
+```
+
+- **Phone (Shortcuts + Scriptable)** holds no Supabase keys, only your personal API token. The Edge Function checks it, then reads and writes with the service role, always scoped to `GUM_OWNER_USER_ID`. It selects schema `gum` on every request with PostgREST's `Accept-Profile` / `Content-Profile` headers.
+- **Dashboard** signs you in with an email code (Supabase Auth). It talks to Postgres directly under Row Level Security, through a supabase-js client created with `db: { schema: 'gum' }`. Realtime pushes pieces logged from the Shortcut onto the screen without a refresh. It works offline: new pieces queue in IndexedDB and sync when you are back online.
+- **Isolation:**
+  - **Privileges:** anon has no privileges on schema `gum` at all. Signed-in users get only the four operations the RLS policies need on `gum.pieces` and `gum.settings`. The Edge Function (service role) is the only thing that can touch `gum.rate_limits`.
+  - **Secrets:** they're all prefixed `GUM_`.
+  - **Migration history:** migrations are tracked in `gum.schema_migrations`, never in the shared migration table.
+- **All "day" logic uses America/Toronto.** Timestamps are stored as `timestamptz` and converted with the IANA zone, so days with a DST change (23 or 25 hours long) count correctly.
+- **Stats** (today's count, 7-day averages, gaps, busiest hour) live in one pure TypeScript module, `packages/stats`. The function and the dashboard use the same code, and its unit tests cover Toronto day boundaries, both DST changes, empty data and gaps.
+
+## Repository layout
+
+All paths below are relative to `gum-tracker/`. Run every command from there unless a step says otherwise.
+
+```
+apps/web/            React + Vite + TypeScript PWA (the dashboard); vercel.json lives here
+packages/stats/      shared stats and time-zone math, with unit tests
+supabase/
+  migrations/        schema gum: tables, RLS, grants, rate limit; Realtime in its own file
+  functions/gum/     the Edge Function (handler.ts and store.ts are unit-tested)
+  functions/_shared/ generated copy of packages/stats (npm run sync:stats)
+  templates/         sign-in email with a one-time code
+widgets/             gum-widget.js, the Scriptable widget
+scripts/             deploy and check scripts (see Deploy)
+docs/                screenshots (synthetic test data)
+.env.example         every setting, where it lives, what it is for
+```
+
+## Local development
+
+Needs Node 20+, Docker and the [Supabase CLI](https://supabase.com/docs/guides/cli).
+
+```bash
+npm ci
+supabase start                       # local Postgres, Auth, Realtime, Mailpit; applies the migrations
+supabase status                      # shows the API URL and the publishable (anon) key
+cp apps/web/.env.example apps/web/.env.local   # paste those two values in
+npm run dev                          # dashboard on http://127.0.0.1:5173
+```
+
+The local `supabase/config.jsonc` already exposes schema `gum` to the API. Sign in on the local dashboard; the email arrives in Mailpit at http://127.0.0.1:54324. Then copy your user ID from **Phone setup & account** and create a local token:
+
+```bash
+scripts/rotate-token.sh --local --owner <your-user-id> --origin http://127.0.0.1:5173
+supabase functions serve --env-file supabase/functions/.env   # API on http://127.0.0.1:54321/functions/v1/gum
+```
+
+Checks:
+
+```bash
+npm test             # stats, Edge Function handler + store, CSV tests, and a check that _shared/stats.ts is in sync
+npm run typecheck
+npm run build        # production build of the PWA into apps/web/dist
+```
+
+If you edit `packages/stats/src/stats.ts`, run `npm run sync:stats`. `npm test` fails if the function's copy is out of date.
+
+<a id="deploy"></a>
+
+## Deploy (first time, into the S³ project)
+
+You need the [Supabase CLI](https://supabase.com/docs/guides/cli), the [Vercel CLI](https://vercel.com/docs/cli) (`npm i -g vercel`), and two tokens:
+- a Supabase [personal access token](https://supabase.com/dashboard/account/tokens) for the account that owns S³;
+- a [Vercel token](https://vercel.com/account/tokens).
+
+Keep them out of your shell history: `read -rs SUPABASE_ACCESS_TOKEN; export SUPABASE_ACCESS_TOKEN`, and the same for `VERCEL_TOKEN`.
+
+**Cost:** $0. Gum Tracker adds no Supabase project (it uses S³'s), and the dashboard is a separate project on Vercel's Hobby plan.
+
+**Why not `supabase db push`?** In a shared project, the CLI's migration history belongs to S³, and `db push` needs a direct Postgres connection. `npm run db:apply` uses the Management API over HTTPS and keeps Gum's history in `gum.schema_migrations`. It also refuses any migration with a statement outside schema `gum`.
+
+1. **Link and take a baseline of S³.** The check is read-only and saves a fingerprint: `items`' columns, constraints, triggers, RLS policies and grants, its Realtime membership, and the `notify-moms` function version.
+   ```bash
+   supabase link --project-ref <s3-project-ref>       # press Enter at the DB password prompt; it is not needed
+   npm run check:s3 -- --save s3-before.json --anon-key <publishable key>
+   ```
+2. **Create schema `gum`:** `npm run db:apply`. This creates the tables, RLS, grants and rate-limit function, all inside `gum`. It skips the Realtime migration, which changes a project-wide object.
+3. **Project-wide settings.** Review each one first; every command shows old → new and asks before applying.
+   - **Expose `gum` to the Data API:** `npm run db:expose`. This appends `gum` to the existing list and keeps `public` first, so S³ is unaffected.
+
+     > **Run this only after step 2.** PostgREST fails to load if an exposed schema doesn't exist, which would take S³'s API down too.
+   - **Realtime:** `npm run db:apply -- --include-project-wide`. This adds `gum.pieces` to the `supabase_realtime` publication. Tables already in it, such as S³'s `items`, are untouched.
+   - **Sign-in:** `npm run auth:configure -- --site-url https://<gum-app>.vercel.app`. This sets the site URL, the redirect URL and the one-time-code email template. Do it once you know the dashboard URL (step 4).
+4. **Create the Vercel project and deploy the dashboard.**
+   1. Create a **new** Hobby project, e.g. `gum-tracker`: framework Other, **Root Directory `gum-tracker/apps/web`**. `apps/web/vercel.json` installs and builds from `gum-tracker/` and sets the security headers.
+   2. Add two Production environment variables:
+      - `VITE_SUPABASE_URL` = `https://<s3-project-ref>.supabase.co`
+      - `VITE_SUPABASE_ANON_KEY` = the project's publishable key
+   3. Deploy from the **repository root**, so the root-directory setting applies. Use the project IDs from env vars rather than `vercel link`, so no `.vercel/` folder or `.gitignore` change lands in S³'s files:
+      ```bash
+      export VERCEL_ORG_ID=<team or user id> VERCEL_PROJECT_ID=<gum project id>
+      npm run deploy:web          # cd .. && vercel deploy --prod
+      ```
+   4. Optionally, connect the Git repository in the Vercel project's settings for automatic deploys.
+5. **Create your account and close sign-ups.** No email is sent:
+   ```bash
+   node scripts/create-owner.mjs --email you@example.com   # prints GUM_OWNER_USER_ID=...
+   npm run auth:configure -- --disable-signup
+   ```
+6. **Set the function's secrets.** This generates your API token and sets `GUM_API_TOKEN`, `GUM_OWNER_USER_ID` and `GUM_DASHBOARD_ORIGIN`, and nothing else. It prints the token once, so put it in your password manager.
+   ```bash
+   scripts/rotate-token.sh --owner <GUM_OWNER_USER_ID> --origin https://<gum-app>.vercel.app --copy
+   ```
+7. **Deploy the Edge Function:** `npm run deploy:function`. This syncs the stats module, then runs `supabase functions deploy gum --no-verify-jwt --use-api`. JWT verification is off because the function does its own token check. Only the function named `gum` is deployed.
+8. **Verify.** The two test scripts print PASS/FAIL per check and clean up after themselves:
+   ```bash
+   export FUNCTION_URL=https://<s3-project-ref>.supabase.co/functions/v1/gum
+   export SUPABASE_URL=https://<s3-project-ref>.supabase.co SUPABASE_ANON_KEY=<publishable key>
+   read -rs GUM_API_TOKEN; export GUM_API_TOKEN
+   scripts/smoke-test.sh   # log, summary, undo, bad token -> 401, future time -> 400, ...
+   scripts/rls-check.sh    # anon is refused on every table and function in schema gum
+   npm run check:s3 -- --compare s3-before.json --anon-key <publishable key>   # S³ unchanged and still served
+   ```
+
+Later deploys:
+- **Dashboard:** `npm run deploy:web`, or push with Git connected.
+- **Function:** `npm run deploy:function`.
+- **New migrations:** `npm run db:apply`.
+
+### Email delivery
+
+Supabase's built-in email sender is meant for testing. It only delivers to members of your Supabase organization (you, as the owner, are one) and has a low hourly limit. That is enough for a single user who signs in rarely, because sessions persist. For anything more, add custom SMTP under **Authentication > Emails > SMTP Settings**.
+
+## Disabling public sign-ups
+
+Do this once your own account exists (step 5 above). Either:
+
+```bash
+npm run auth:configure -- --disable-signup
+```
+
+or, in the Supabase dashboard: **Authentication > Sign In / Providers > User Signups**, turn off **Allow new users to sign up**.
+
+Your existing account keeps working. Anyone else who asks for a code gets "That email has no account here. Gum Tracker is single-user." Even with sign-ups open, RLS means other accounts could never see your data. Sign-ups don't need to be open to create or recreate your account: `node scripts/create-owner.mjs --email …` works with them off. S³ doesn't use Supabase sign-in, so this switch doesn't affect it.
+
+For local development, `supabase/config.jsonc` has the same switch: `auth.enable_signup`.
+
+## Rotating the API token
+
+```bash
+scripts/rotate-token.sh --copy      # or: npm run token:rotate -- --copy
+```
+
+This generates a new 256-bit token (`gum_` + 64 hex characters) and sets it as `GUM_API_TOKEN`. The secret is passed to the CLI through a private temp file, never on the command line. The old token stops working right away and no redeploy is needed. Afterwards, update the phone:
+
+1. **Scriptable:** run the **Gum** script > **Change URL or token** > paste the new token.
+2. **Shortcuts:** in each of the three shortcuts, edit the `Authorization` header to `Bearer <new token>`.
+
+Other options: `--print-only` prints a token and changes nothing; `--local` writes it to `supabase/functions/.env`; `--project-ref` targets an unlinked project; `--yes` skips the confirmation. Rotate whenever you think the token may have leaked, for example if you lose your phone or share a shortcut by mistake.
+
+## iPhone setup, step by step
+
+You need three values. All except the token are shown on the dashboard under **Phone setup & account**:
+
+| Value | Example |
+|---|---|
+| API URL | `https://<project-ref>.supabase.co/functions/v1/gum` |
+| API token | `gum_3f9c…` (from `rotate-token.sh`; never shown on the dashboard) |
+| Dashboard URL | `https://gum-tracker.vercel.app` |
+
+**Getting the token onto the phone.** Save it in your password manager (the Passwords app syncs through iCloud Keychain), or run `rotate-token.sh --copy` on a Mac and paste on the iPhone with Universal Clipboard. Don't email or message it to yourself.
+
+### 1. Install the dashboard
+
+1. In **Safari**, open the dashboard URL.
+2. Tap **Share** > **Add to Home Screen**. Keep **Open as Web App** on, then tap **Add**.
+3. Open **Gum** from the Home Screen.
+
+### 2. Sign in
+
+Enter your email and tap **Email me a code**. Type the code from the email into the app.
+
+Use the code rather than the link in the email. The link opens Safari, and Safari's login is separate from the Home Screen app's. You stay signed in from then on. (Optional: sign in once in Safari too, because tapping the Scriptable widget opens the dashboard in Safari.)
+
+### 3. Scriptable widget
+
+1. Install **Scriptable** (free) from the App Store.
+2. In the Gum app, open **Phone setup & account** and tap **Copy widget script**.
+   - Alternative: save `widgets/gum-widget.js` to **iCloud Drive > Scriptable** from a Mac.
+3. Open Scriptable, tap **+**, and paste. Tap the title, rename the script to **Gum**, then tap **Done**.
+4. Tap ▶ to run it. When asked, paste the **API URL** and the **API token**, plus the **Dashboard URL** (optional, so that tapping the widget opens it). The script tests the connection and says **Connected** with today's count. The values are saved in the iOS Keychain.
+5. Run it again at any time to preview the widget, change the URL or token, or forget them.
+
+What it shows:
+- **Small widget:** today's count against your limit ("3 / 8") with a progress bar, and a timer since your last piece that ticks every second without a refresh. It turns pink when you're over your limit.
+- **Medium widget:** adds your 7-day daily average and the change against the 7 days before.
+- **Refresh and offline:** it refreshes about every 15 minutes, and just after midnight Toronto time. If it can't reach the API, it shows the last good data with a **Stale** mark.
+
+### 4. Shortcuts
+
+Create these in the **Shortcuts** app. Build "Log gum" first, then duplicate it to make the other two: touch and hold > **Duplicate**, then rename and edit.
+
+#### "Log gum"
+
+1. Tap **+** to create a shortcut. Tap its name at the top, choose **Rename**, and type `Log gum`.
+2. Add the action **Get Contents of URL**:
+   - **URL:** your API URL followed by `/log`, i.e. `https://<project-ref>.supabase.co/functions/v1/gum/log`
+   - Tap the **›** arrow on the action to show its options.
+   - **Method:** `POST`
+   - **Headers:** tap **Add new header**. Set **Key** to `Authorization` and **Text** to `Bearer ` followed by your token. There's a space after `Bearer`.
+   - **Request Body:** `JSON`, with no fields. An empty body is fine and means "one piece, now".
+3. Add **Get Dictionary Value**. It reads *Get Value for Key in Contents of URL*. Tap **Key** and type `message`.
+4. Add **Show Notification**. Replace the "Hello World!" text with the **Dictionary Value** variable, from the bar above the keyboard.
+5. Tap **Done**, then tap the shortcut once to try it. iOS asks whether it may connect to `<project-ref>.supabase.co`; choose **Always Allow**. You'll see a notification like:
+
+   > Logged. 3 today (5 left).
+
+   Over your limit it reads `Logged. 10 today (2 over your limit of 8).`
+
+Every response has a human-readable `message`, including errors, so problems also show up in the notification (for example `Invalid token.`). To build your own text instead, use **Get Dictionary Value** on `today_count` and `remaining`.
+
+#### "Log gum with note"
+
+1. Duplicate "Log gum" and rename it `Log gum with note`.
+2. Add **Ask for Input** at the top: input type **Text**, prompt `Note`.
+3. In **Get Contents of URL**, under **Request Body** (JSON), tap **Add new field** > **Text**. Set **Key** to `note` and **Value** to the **Provided Input** variable. Notes can be up to 140 characters.
+4. Keep **Get Dictionary Value** (`message`) and **Show Notification** as they are.
+
+Optional extra body fields: `count` (Number, 1–10 pieces, logged one minute apart) and `chewed_at` (an ISO time, for back-dating; future times are rejected).
+
+#### "Undo gum"
+
+1. Duplicate "Log gum" and rename it `Undo gum`.
+2. Change the URL to end in `/undo` instead of `/log`.
+
+Undo removes the most recent piece logged in the last 10 minutes, and the notification confirms it, for example `Removed the 3:42 PM piece. 2 today (6 left).` If there's nothing that recent, it says so and changes nothing.
+
+> **Don't share these shortcuts.** They contain your token. If you do share one by mistake, [rotate the token](#rotating-the-api-token).
+
+Siri works automatically: say "Log gum".
+
+### 5. Home Screen widgets
+
+1. Touch and hold an empty area of the Home Screen, then tap **Edit** > **Add Widget**.
+2. **Log gum button:** choose **Shortcuts**, pick the small single-shortcut size, and tap **Add Widget**. While the icons jiggle, tap the widget and set **Shortcut** to **Log gum**. Tapping it now runs the shortcut in place, without opening any app, and the notification confirms the log.
+3. **Glance widget:** **Edit** > **Add Widget** > **Scriptable**, small or medium (or both), then **Add Widget**. Tap the widget and set **Script** to **Gum**. Leave **When Interacting** as it is: the script sets its own tap target, the dashboard.
+4. Optional, Lock Screen: customise the Lock Screen, add a Scriptable widget (rectangular, circular or inline) and pick **Gum**.
+
+### 6. Back Tap and the Action Button (optional)
+
+- **Back Tap:** **Settings > Accessibility > Touch > Back Tap > Double Tap** (or Triple Tap). Scroll to **Shortcuts** and pick **Log gum**. A double tap on the back of the phone now logs a piece.
+- **Action Button** (iPhone 15 Pro and later): **Settings > Action Button**, swipe to **Shortcut**, tap **Choose a Shortcut** and pick **Log gum**.
+
+### 7. Import your old tracker's CSV
+
+1. Save the old export to the Files app.
+2. In the Gum app, scroll to **Your data** and tap **Import CSV**. Pick the file.
+
+The header must be `date,time,note,iso`. Each row's time comes from the `iso` column; if `iso` is empty, `date` + `time` are read as Toronto time. A preview shows how many pieces will be added, how many are duplicates (an exact timestamp you already have) and any rows that couldn't be read. Confirm to import. Importing the same file twice adds nothing.
+
+**Export CSV** writes the same format, so you can round-trip or back up.
+
+## API reference
+
+Base URL: `https://<project-ref>.supabase.co/functions/v1/gum`. Every request needs `Authorization: Bearer <GUM_API_TOKEN>`. Responses are JSON with `Cache-Control: no-store`.
+
+| Endpoint | Body | Success |
+|---|---|---|
+| `POST /log` | all optional: `{ "note": "after lunch", "chewed_at": "2026-12-09T13:05:00-05:00", "count": 2 }` | `201` with the summary + `logged` (the new rows) + `message` |
+| `GET /summary` | – | `200` with the summary + `message` |
+| `POST /undo` | – | `200` with the summary + `undone` + `message`; `404 nothing_to_undo` if nothing was logged in the last 10 minutes |
+
+The summary:
+
+```json
+{
+  "date": "2026-12-10",
+  "today_count": 3,
+  "daily_limit": 8,
+  "remaining": 5,
+  "over_limit": false,
+  "last_chewed_at": "2026-12-10T14:52:10.000Z",
+  "avg_7d": 6.86,
+  "avg_prev_7d": 6.71,
+  "message": "3 today (5 left). Last piece 42 min ago."
+}
+```
+
+- `today_count` counts the current Toronto calendar day.
+- `avg_7d` is the mean pieces per day over the 7 full days before today; `avg_prev_7d` is the 7 days before that. Days before your first-ever piece are left out, and days with no pieces after that count as zero. Both are `null` with no history.
+- `count` pieces are logged one minute apart, ending at `chewed_at` (default: now).
+- `chewed_at` more than one minute in the future is rejected. A time without a UTC offset is read as Toronto time.
+
+Errors use the shape `{ "error": "<code>", "message": "<human text>" }`:
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `invalid_json`, `invalid_body`, `invalid_note`, `invalid_count`, `invalid_chewed_at`, `future_chewed_at` | bad input (the message says which field and why) |
+| 401 | `unauthorized` | missing or wrong token |
+| 403 | `origin_not_allowed` | browser request from an origin other than the dashboard |
+| 404 | `not_found`, `nothing_to_undo` | unknown path, or nothing to undo |
+| 405 | `method_not_allowed` | e.g. `GET /log` (see the `Allow` header) |
+| 413 | `body_too_large` | body over 4 KB |
+| 429 | `rate_limited` | over 30 requests per minute (see `Retry-After`) |
+| 500 | `server_misconfigured`, `internal` | a secret is missing or invalid, or the database failed |
+
+Example:
+
+```bash
+curl -s -X POST "$FUNCTION_URL/log" -H "Authorization: Bearer $GUM_API_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"note":"after lunch"}'
+```
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Shortcut notification says `Invalid token.` or `Missing token…` | Check the `Authorization` header: `Bearer`, one space, then the token, with no quotes. After a rotation, update all three shortcuts. |
+| Shortcut runs but no notification appears | **Settings > Notifications > Shortcuts**: allow notifications. |
+| `Too many requests. Try again in Ns.` | More than 30 calls in a minute. Wait a few seconds. |
+| Widget shows **Stale** | It couldn't reach the API (no network, or the Supabase project is paused) and is showing the last good data. It retries every ~15 minutes. **Check token** means the token was rejected: run the script and update it. |
+| Widget says **Tap to set up** | The Keychain values are missing. Run the Gum script in Scriptable. |
+| No sign-in email | Check spam. The built-in sender only delivers to your Supabase organization's members and is rate-limited; wait a bit, or set up custom SMTP. |
+| "That email has no account here" when signing in | Sign-ups are disabled and that email has no account. Use your own email, or re-enable sign-ups temporarily. |
+| Dashboard shows **Offline · N waiting** | Those pieces are saved on the phone and sync automatically when you're back online. |
+| Everything fails after a week away | Supabase paused the Free project. Restore it in the Supabase dashboard. |
+| `server_misconfigured` | A function secret is missing or malformed. Re-run `scripts/rotate-token.sh --owner … --origin …`. |
+
+## Security notes
+
+- **Small, revocable token.** The phone holds only your API token. It can log, read the summary, and undo the last 10 minutes, all for your user only. It cannot read your history or touch any other account. Rotating it cuts off the old one immediately.
+- **Server-side check.** The Edge Function compares the token in constant time (SHA-256 of both sides, then an XOR loop), uses the service role internally, and scopes every query to `GUM_OWNER_USER_ID`.
+- **Row Level Security.** It is on for every table, with policies limited to `auth.uid() = user_id` for signed-in users. The public (anon) role has no grants at all, and the internal rate-limit table is reachable only by the service role. `scripts/rls-check.sh` proves the anon key can read nothing.
+- **Database checks** back up the API's: notes of at most 140 characters, a daily limit of 1–40, and no times more than 5 minutes in the future.
+- **Web security.** CORS allows only the dashboard origin. The dashboard is served with a strict Content-Security-Policy (no inline scripts, connections only to Supabase), `frame-ancestors 'none'`, `nosniff` and a strict referrer policy (`apps/web/vercel.json`).
+- **No secrets in git.** `.env*` (except the examples), `supabase/functions/.env` and `.vercel/` are ignored. The token is printed once and never stored in the repo.
+
+## Phone setup in 10 minutes
+
+You need: the dashboard URL, the API URL (both under **Phone setup & account** once signed in), and your API token.
+
+- [ ] **Install the PWA.** In Safari, open the dashboard URL, then **Share > Add to Home Screen > Add**.
+- [ ] **Sign in.** Open **Gum** from the Home Screen, enter your email, and type the code from the email into the app (don't tap the link).
+- [ ] **Get the token onto the phone** from your password manager, or with `rotate-token.sh --copy` and Universal Clipboard.
+- [ ] **Install Scriptable and paste the script.** Install Scriptable from the App Store. In Gum, go to **Phone setup & account > Copy widget script**. In Scriptable, tap **+**, paste, name it **Gum**, and tap ▶. Paste the API URL, token and dashboard URL, and wait for **Connected**.
+- [ ] **Build the Shortcuts** ([details](#4-shortcuts)):
+  - **Log gum:** Get Contents of URL, `POST …/gum/log`, header `Authorization: Bearer <token>`, JSON body `{}`. Then Get Dictionary Value `message`, then Show Notification. Run it once and choose **Always Allow**.
+  - **Log gum with note:** Ask for Input (Text), then the same request with a JSON field `note` = Provided Input.
+  - **Undo gum:** the same request as Log gum, to `…/gum/undo`.
+- [ ] **Add both widgets.** Home Screen **Edit > Add Widget**:
+  - **Shortcuts** (small) set to **Log gum**.
+  - **Scriptable** (small or medium) with Script set to **Gum**.
+- [ ] **Optional extras:** Back Tap (**Settings > Accessibility > Touch > Back Tap > Double Tap > Log gum**) and the Action Button (**Settings > Action Button > Shortcut > Log gum**).
+- [ ] **Import your old CSV.** In Gum, go to **Your data > Import CSV**, pick the file, check the preview, and tap **Import**.

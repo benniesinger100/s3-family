@@ -1,0 +1,278 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { createHandler, routeOf, timingSafeEqualStr, type GumStore, type PieceRow } from './handler.ts';
+
+const TOKEN = 'gum_' + 'a'.repeat(60);
+const OWNER = '11111111-2222-4333-8444-555555555555';
+const ORIGIN = 'https://gum.example.app';
+const BASE = 'http://localhost/functions/v1/gum';
+
+interface Row extends PieceRow {
+  user_id: string;
+  created_at: number;
+}
+
+function memoryStore(clock: { now: number }) {
+  const rows: Row[] = [];
+  let seq = 0;
+  let limit: number | null = null;
+  const rate = { allowed: true, retry: 17, throws: false, calls: 0 };
+  const store: GumStore = {
+    async getDailyLimit() {
+      return limit;
+    },
+    async listChewedAtSince(userId, since) {
+      return rows.filter((r) => r.user_id === userId && r.chewed_at >= since).map((r) => r.chewed_at);
+    },
+    async firstChewedAt(userId) {
+      return rows.filter((r) => r.user_id === userId).map((r) => r.chewed_at).sort()[0] ?? null;
+    },
+    async lastChewedAt(userId) {
+      return rows.filter((r) => r.user_id === userId).map((r) => r.chewed_at).sort().pop() ?? null;
+    },
+    async insertPieces(userId, input) {
+      const created = input.map((r) => ({ ...r, id: `p${++seq}`, user_id: userId, created_at: clock.now }));
+      rows.push(...created);
+      return created.map(({ id, chewed_at, note }) => ({ id, chewed_at, note }));
+    },
+    async deleteLatestLoggedSince(userId, since) {
+      const sinceMs = Date.parse(since);
+      const cands = rows
+        .filter((r) => r.user_id === userId && r.created_at >= sinceMs)
+        .sort((a, b) => b.created_at - a.created_at || b.chewed_at.localeCompare(a.chewed_at));
+      const hit = cands[0];
+      if (!hit) return null;
+      rows.splice(rows.indexOf(hit), 1);
+      return { id: hit.id, chewed_at: hit.chewed_at, note: hit.note };
+    },
+    async rateLimitHit() {
+      rate.calls++;
+      if (rate.throws) throw new Error('db down');
+      return { allowed: rate.allowed, retryAfterSeconds: rate.retry };
+    },
+  };
+  return { store, rows, rate, setLimit: (n: number | null) => (limit = n) };
+}
+
+function setup(overrides: Partial<Parameters<typeof createHandler>[0]> = {}) {
+  const clock = { now: Date.parse('2026-12-10T17:00:00Z') }; // noon in Toronto
+  const mem = memoryStore(clock);
+  const handle = createHandler({
+    store: mem.store,
+    apiToken: TOKEN,
+    ownerUserId: OWNER,
+    allowedOrigins: [ORIGIN, 'http://localhost:5173'],
+    now: () => clock.now,
+    log: () => {},
+    ...overrides,
+  });
+  const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const res = await handle(
+      new Request(BASE + path, {
+        method,
+        headers: { authorization: `Bearer ${TOKEN}`, ...headers },
+        body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+      }),
+    );
+    const text = await res.text();
+    return { res, status: res.status, body: text ? JSON.parse(text) : null };
+  };
+  return { clock, mem, handle, call };
+}
+
+describe('auth', () => {
+  it('rejects a missing or wrong token with 401 JSON', async () => {
+    const { call } = setup();
+    const none = await call('GET', '/summary', undefined, { authorization: '' });
+    expect(none.status).toBe(401);
+    expect(none.body.error).toBe('unauthorized');
+    expect(none.res.headers.get('www-authenticate')).toBe('Bearer');
+    const wrong = await call('GET', '/summary', undefined, { authorization: 'Bearer nope' });
+    expect(wrong.status).toBe(401);
+    expect(wrong.body.message).toBe('Invalid token.');
+    const prefix = await call('GET', '/summary', undefined, { authorization: `Bearer ${TOKEN.slice(0, -1)}` });
+    expect(prefix.status).toBe(401);
+  });
+
+  it('refuses to run with a missing or weak server token', async () => {
+    for (const apiToken of [undefined, '', 'short']) {
+      const { call } = setup({ apiToken });
+      const r = await call('GET', '/summary', undefined, { authorization: 'Bearer short' });
+      expect(r.status).toBe(500);
+      expect(r.body.error).toBe('server_misconfigured');
+    }
+    const { call } = setup({ ownerUserId: 'not-a-uuid' });
+    expect((await call('GET', '/summary')).status).toBe(500);
+  });
+
+  it('compares tokens correctly', async () => {
+    expect(await timingSafeEqualStr('abc', 'abc')).toBe(true);
+    expect(await timingSafeEqualStr('abc', 'abd')).toBe(false);
+    expect(await timingSafeEqualStr('abc', 'abcd')).toBe(false);
+  });
+});
+
+describe('POST /log', () => {
+  it('logs one piece with an empty body and returns the summary', async () => {
+    const { call, mem } = setup();
+    const r = await call('POST', '/log', {});
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({
+      date: '2026-12-10',
+      today_count: 1,
+      daily_limit: 8,
+      remaining: 7,
+      over_limit: false,
+      last_chewed_at: '2026-12-10T17:00:00.000Z',
+      avg_7d: null,
+      avg_prev_7d: null,
+      message: 'Logged. 1 today (7 left).',
+    });
+    expect(r.body.logged).toHaveLength(1);
+    expect(mem.rows[0].user_id).toBe(OWNER);
+  });
+
+  it('accepts no body at all (Shortcuts sometimes sends none)', async () => {
+    const { call } = setup();
+    expect((await call('POST', '/log')).status).toBe(201);
+  });
+
+  it('staggers multiple pieces a minute apart and applies the note', async () => {
+    const { call } = setup();
+    const r = await call('POST', '/log', { count: 3, note: ' walk ' });
+    expect(r.status).toBe(201);
+    expect(r.body.logged.map((p: PieceRow) => p.chewed_at)).toEqual([
+      '2026-12-10T17:00:00.000Z',
+      '2026-12-10T16:59:00.000Z',
+      '2026-12-10T16:58:00.000Z',
+    ]);
+    expect(r.body.logged.every((p: PieceRow) => p.note === 'walk')).toBe(true);
+    expect(r.body.message).toBe('Logged 3 pieces. 3 today (5 left).');
+  });
+
+  it('back-dates to an earlier day and says so', async () => {
+    const { call } = setup();
+    const r = await call('POST', '/log', { chewed_at: '2026-12-09T15:00:00-05:00' });
+    expect(r.status).toBe(201);
+    expect(r.body.today_count).toBe(0);
+    expect(r.body.message).toBe('Logged for Wed, Dec 9. 0 today (8 left).');
+  });
+
+  it('rejects a time more than a minute ahead with 400', async () => {
+    const { call, mem } = setup();
+    const r = await call('POST', '/log', { chewed_at: '2026-12-10T17:05:00Z' });
+    expect(r.status).toBe(400);
+    expect(r.body).toMatchObject({ error: 'future_chewed_at', field: 'chewed_at' });
+    expect(mem.rows).toHaveLength(0);
+  });
+
+  it('rejects bad JSON, bad counts and long notes with clear messages', async () => {
+    const { call } = setup();
+    expect((await call('POST', '/log', '{nope')).body.error).toBe('invalid_json');
+    expect((await call('POST', '/log', { count: 11 })).body.error).toBe('invalid_count');
+    expect((await call('POST', '/log', { note: 'x'.repeat(141) })).body.error).toBe('invalid_note');
+  });
+
+  it('reports going over the limit', async () => {
+    const { call, mem } = setup();
+    mem.setLimit(2);
+    await call('POST', '/log', { count: 2 });
+    const r = await call('POST', '/log', {});
+    expect(r.body).toMatchObject({ today_count: 3, remaining: 0, over_limit: true });
+    expect(r.body.message).toBe('Logged. 3 today (1 over your limit of 2).');
+  });
+});
+
+describe('GET /summary', () => {
+  it('returns the summary fields', async () => {
+    const { call, clock } = setup();
+    await call('POST', '/log', {});
+    clock.now += 42 * 60_000;
+    const r = await call('GET', '/summary');
+    expect(r.status).toBe(200);
+    expect(Object.keys(r.body)).toEqual(
+      expect.arrayContaining(['today_count', 'daily_limit', 'remaining', 'over_limit', 'last_chewed_at', 'avg_7d', 'avg_prev_7d']),
+    );
+    expect(r.body.message).toBe('1 today (7 left). Last piece 42 min ago.');
+    expect(r.res.headers.get('cache-control')).toBe('no-store');
+  });
+});
+
+describe('POST /undo', () => {
+  it('removes the most recently logged piece, even if back-dated', async () => {
+    const { call, clock } = setup();
+    await call('POST', '/log', {});
+    clock.now += 60_000;
+    await call('POST', '/log', { chewed_at: '2026-12-10T08:00:00-05:00' });
+    const r = await call('POST', '/undo');
+    expect(r.status).toBe(200);
+    expect(r.body.undone.chewed_at).toBe('2026-12-10T13:00:00Z'.replace('Z', '.000Z'));
+    expect(r.body.today_count).toBe(1);
+    expect(r.body.message).toBe('Removed the 8:00 AM piece. 1 today (7 left).');
+  });
+
+  it('only looks back 10 minutes', async () => {
+    const { call, clock } = setup();
+    await call('POST', '/log', {});
+    clock.now += 10 * 60_000 + 1000;
+    const r = await call('POST', '/undo');
+    expect(r.status).toBe(404);
+    expect(r.body).toMatchObject({ error: 'nothing_to_undo', today_count: 1 });
+  });
+});
+
+describe('routing, CORS and rate limiting', () => {
+  it('parses routes from any path prefix', () => {
+    expect(routeOf('/functions/v1/gum/log')).toBe('log');
+    expect(routeOf('/gum/summary/')).toBe('summary');
+    expect(routeOf('/undo')).toBe('undo');
+    expect(routeOf('/gum')).toBe('');
+  });
+
+  it('returns 404 / 405 JSON for unknown routes and wrong methods', async () => {
+    const { call } = setup();
+    expect((await call('GET', '/nope')).status).toBe(404);
+    const r = await call('GET', '/log');
+    expect(r.status).toBe(405);
+    expect(r.res.headers.get('allow')).toBe('POST, OPTIONS');
+  });
+
+  it('answers preflight only for the dashboard origin', async () => {
+    const { handle } = setup();
+    const ok = await handle(new Request(BASE + '/log', { method: 'OPTIONS', headers: { origin: ORIGIN } }));
+    expect(ok.status).toBe(204);
+    expect(ok.headers.get('access-control-allow-origin')).toBe(ORIGIN);
+    expect(ok.headers.get('access-control-allow-headers')).toContain('authorization');
+    const bad = await handle(new Request(BASE + '/log', { method: 'OPTIONS', headers: { origin: 'https://evil.example' } }));
+    expect(bad.status).toBe(403);
+    expect(bad.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('adds CORS headers for the dashboard and none for phone clients', async () => {
+    const { call } = setup();
+    const browser = await call('GET', '/summary', undefined, { origin: ORIGIN });
+    expect(browser.res.headers.get('access-control-allow-origin')).toBe(ORIGIN);
+    const phone = await call('GET', '/summary');
+    expect(phone.status).toBe(200);
+    expect(phone.res.headers.get('access-control-allow-origin')).toBeNull();
+    const other = await call('GET', '/summary', undefined, { origin: 'https://evil.example' });
+    expect(other.status).toBe(403);
+  });
+
+  it('returns 429 with Retry-After when over the limit, and fails open if the limiter is down', async () => {
+    const { call, mem } = setup();
+    mem.rate.allowed = false;
+    const r = await call('GET', '/summary');
+    expect(r.status).toBe(429);
+    expect(r.res.headers.get('retry-after')).toBe('17');
+    expect(r.body.error).toBe('rate_limited');
+    mem.rate.allowed = true;
+    mem.rate.throws = true;
+    expect((await call('GET', '/summary')).status).toBe(200);
+  });
+
+  it('does not touch the rate limiter for unauthenticated requests', async () => {
+    const { call, mem } = setup();
+    await call('GET', '/summary', undefined, { authorization: 'Bearer wrong' });
+    expect(mem.rate.calls).toBe(0);
+  });
+});

@@ -1,0 +1,14 @@
+{
+  "name": "@gum/stats",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pure TypeScript stats and America/Toronto day math shared by the Edge Function and the dashboard.",
+  "exports": {
+    ".": "./src/stats.ts"
+  },
+  "types": "./src/stats.ts",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}
