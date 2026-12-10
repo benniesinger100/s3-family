@@ -7,8 +7,11 @@
 import {
   DAY_MS,
   UNDO_WINDOW_MS,
+  WIDGET_HOUR_DAYS,
+  WIDGET_RECENT,
   addDays,
   computeSummary,
+  computeWidget,
   dateKey,
   formatClock,
   formatDayShort,
@@ -38,6 +41,8 @@ export interface GumStore {
   listChewedAtSince(userId: string, sinceIso: string): Promise<string[]>;
   firstChewedAt(userId: string): Promise<string | null>;
   lastChewedAt(userId: string): Promise<string | null>;
+  /** The most recent pieces by chewed_at, newest first. */
+  listRecent(userId: string, limit: number): Promise<PieceRow[]>;
   insertPieces(userId: string, rows: { chewed_at: string; note: string | null }[]): Promise<PieceRow[]>;
   /** Delete the most recently logged piece (by created_at) logged at or after sinceIso. */
   deleteLatestLoggedSince(userId: string, sinceIso: string): Promise<PieceRow | null>;
@@ -60,7 +65,7 @@ export interface HandlerConfig {
 
 const MIN_TOKEN_LENGTH = 32;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const ROUTES: Record<string, string> = { log: 'POST', summary: 'GET', undo: 'POST' };
+const ROUTES: Record<string, string> = { log: 'POST', summary: 'GET', widget: 'GET', undo: 'POST' };
 
 class HttpError extends Error {
   constructor(
@@ -172,13 +177,38 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
     return { status: 201, body: { ...summary, logged, message: `${what}${when}. ${cap(todayPhrase(summary))}.` } };
   }
 
+  function summaryMessage(summary: Summary, atMs: number): string {
+    const since = summary.last_chewed_at
+      ? ` Last piece ${formatAgo(atMs - Date.parse(summary.last_chewed_at))}.`
+      : ' No pieces logged yet.';
+    return `${cap(todayPhrase(summary))}.${since}`;
+  }
+
   async function handleSummary(userId: string) {
     const t = now();
     const summary = await summaryFor(userId, t);
-    const since = summary.last_chewed_at
-      ? ` Last piece ${formatAgo(t - Date.parse(summary.last_chewed_at))}.`
-      : ' No pieces logged yet.';
-    return { status: 200, body: { ...summary, message: `${cap(todayPhrase(summary))}.${since}` } };
+    return { status: 200, body: { ...summary, message: summaryMessage(summary, t) } };
+  }
+
+  // Everything the large widget shows, in one call (one rate-limit hit per widget refresh).
+  async function handleWidget(userId: string) {
+    const t = now();
+    // 30 days for the hour strip; that also covers the 15 days the averages need.
+    const since = toIso(startOfDay(addDays(dateKey(t), -(Math.max(WIDGET_HOUR_DAYS, 15) - 1))));
+    const [limit, chewed, first, recent] = await Promise.all([
+      cfg.store.getDailyLimit(userId),
+      cfg.store.listChewedAtSince(userId, since),
+      cfg.store.firstChewedAt(userId),
+      cfg.store.listRecent(userId, WIDGET_RECENT),
+    ]);
+    const data = computeWidget({
+      pieces: chewed.map((c) => ({ chewed_at: c })),
+      now: t,
+      dailyLimit: limit,
+      firstChewedAt: first,
+      recent,
+    });
+    return { status: 200, body: { ...data, message: summaryMessage(data, t) } };
   }
 
   async function handleUndo(userId: string) {
@@ -210,7 +240,7 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       const route = routeOf(new URL(req.url).pathname);
       const method = ROUTES[route];
       if (!method) {
-        throw new HttpError(404, 'not_found', 'Unknown endpoint. Use POST /log, GET /summary or POST /undo.');
+        throw new HttpError(404, 'not_found', 'Unknown endpoint. Use POST /log, GET /summary, GET /widget or POST /undo.');
       }
       if (req.method !== method) {
         throw new HttpError(405, 'method_not_allowed', `Use ${method} /${route}.`, {}, { Allow: `${method}, OPTIONS` });
@@ -243,7 +273,13 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       }
 
       const result =
-        route === 'log' ? await handleLog(req, userId) : route === 'undo' ? await handleUndo(userId) : await handleSummary(userId);
+        route === 'log'
+          ? await handleLog(req, userId)
+          : route === 'undo'
+            ? await handleUndo(userId)
+            : route === 'widget'
+              ? await handleWidget(userId)
+              : await handleSummary(userId);
       return json(result.status, result.body, origin);
     } catch (e) {
       if (e instanceof HttpError) {

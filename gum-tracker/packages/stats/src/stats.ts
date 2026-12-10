@@ -602,3 +602,60 @@ export function busiestHourSentence(hist: readonly number[], days = 30): string 
     ? `Your busiest hour is ${range} (tied, ${pieces} each over the last ${days} days).`
     : `Your busiest hour is ${range}: ${pieces} over the last ${days} days.`;
 }
+
+// ---------------------------------------------------------------------------
+// Widget (GET /widget): everything the large widget shows, in one payload
+// ---------------------------------------------------------------------------
+
+/** Days of bars in the 14-day chart. */
+export const WIDGET_DAYS = 14;
+/** Days of history behind the hour-of-day strip. */
+export const WIDGET_HOUR_DAYS = 30;
+/** Most recent pieces returned. */
+export const WIDGET_RECENT = 5;
+
+export interface RecentPiece {
+  chewed_at: string;
+  /** "2:05 PM", Toronto time. */
+  time: string;
+  /** "Today", "Yesterday" or "Tue, Dec 9". */
+  day: string;
+  note: string | null;
+}
+
+export interface WidgetData extends Summary {
+  /** The last 14 Toronto days, oldest first, ending with today (zero-filled). */
+  days: DayCount[];
+  /** Pieces per Toronto hour of day (index 0-23) over the last 30 days, today included. */
+  hours: number[];
+  /** How many days `hours` covers (30). */
+  hours_days: number;
+  /** The most recent pieces, newest first (at most 5, any age). */
+  recent: RecentPiece[];
+}
+
+export interface WidgetInput extends SummaryInput {
+  /** Pieces covering at least the last 30 Toronto days (older ones are ignored). */
+  pieces: readonly PieceLike[];
+  /** The most recent pieces with their notes, newest first. */
+  recent: readonly { chewed_at: Instant; note: string | null }[];
+}
+
+/** The GET /widget payload: the summary plus the 14-day series, hour histogram and recent pieces. */
+export function computeWidget(input: WidgetInput): WidgetData {
+  const tz = input.tz ?? TIME_ZONE;
+  const newest = input.recent[0]?.chewed_at ?? null;
+  const summary = computeSummary({ ...input, lastChewedAt: input.lastChewedAt ?? newest });
+  return {
+    ...summary,
+    days: dailySeries(input.pieces, summary.date, WIDGET_DAYS, tz),
+    hours: hourHistogram(input.pieces, input.now, WIDGET_HOUR_DAYS, tz),
+    hours_days: WIDGET_HOUR_DAYS,
+    recent: input.recent.slice(0, WIDGET_RECENT).map((p) => ({
+      chewed_at: toIso(p.chewed_at),
+      time: formatClock(p.chewed_at, tz),
+      day: formatDayLabel(dateKey(p.chewed_at, tz), summary.date),
+      note: p.note,
+    })),
+  };
+}

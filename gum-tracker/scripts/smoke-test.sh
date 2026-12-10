@@ -46,6 +46,11 @@ for k in today_count daily_limit remaining over_limit last_chewed_at avg_7d avg_
   [[ "$(field $k)" == "<missing>" ]] && { fail=$((fail + 1)); echo "  FAIL  summary is missing $k"; }
 done
 
+request GET /widget "$GUM_API_TOKEN"
+check "GET /widget" 200
+shape=$(node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8")); const ok=o.today_count===Number(process.argv[1]) && o.days?.length===14 && o.hours?.length===24 && Array.isArray(o.recent) && o.recent.length<=5; process.stdout.write(ok?"ok":`days ${o.days?.length}, hours ${o.hours?.length}, recent ${o.recent?.length}, today ${o.today_count}`)' "$before" <<<"$body")
+[[ "$shape" == ok ]] && { pass=$((pass + 1)); echo "  PASS  widget has 14 days, 24 hours, <=5 recent"; } || { fail=$((fail + 1)); echo "  FAIL  widget shape: $shape"; }
+
 request POST /log "$GUM_API_TOKEN" '{}'
 check "POST /log {}" 201
 after=$(field today_count)
@@ -59,6 +64,9 @@ is_int "$before" && [[ "$(field today_count)" == "$before" ]] && { pass=$((pass 
 request GET /summary "not-the-right-token"
 check "bad token -> 401" 401
 
+request GET /widget "not-the-right-token"
+check "bad token on /widget -> 401" 401
+
 request GET /summary ""
 check "no token -> 401" 401
 
@@ -71,6 +79,9 @@ check "count 11 -> 400" 400
 
 request GET /log "$GUM_API_TOKEN"
 check "wrong method -> 405" 405
+
+request POST /widget "$GUM_API_TOKEN"
+check "POST /widget -> 405" 405
 
 echo
 echo "$pass passed, $fail failed"

@@ -22,6 +22,7 @@ supabase/.temp/
 supabase/.branches/
 playwright-report/
 test-results/
+widgets/preview/out/
 
 # OS / editor
 .DS_Store

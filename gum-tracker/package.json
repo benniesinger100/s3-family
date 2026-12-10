@@ -11,6 +11,7 @@
     "test:watch": "vitest",
     "typecheck": "npm run typecheck -w @gum/stats && npm run typecheck -w @gum/web",
     "e2e": "node apps/web/e2e/signin.e2e.mjs",
+    "widget:preview": "node widgets/preview/render.mjs",
     "sync:stats": "node scripts/sync-stats.mjs",
     "check:stats-sync": "node scripts/sync-stats.mjs --check",
     "dev": "npm run dev -w @gum/web",

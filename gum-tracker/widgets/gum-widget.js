@@ -1,24 +1,29 @@
 // Variables used by Scriptable.
 // These must be at the very top of the file. Do not edit.
-// icon-color: deep-green; icon-glyph: stopwatch;
+// icon-color: deep-blue; icon-glyph: stopwatch;
 
 /*
  * Gum Tracker widget for Scriptable (https://scriptable.app).
  *
  * Small:  today's count vs your limit ("3 / 8"), a progress bar, and a live
  *         "since last piece" timer that ticks without the widget refreshing.
- *         Turns pink once you are over the limit.
+ *         Turns coral once you are over the limit.
  * Medium: the same, plus the 7-day daily average and the change vs the 7 days before.
+ * Large:  a mini dashboard: today's count and bar with a live "since last" time,
+ *         the last 14 days as bars with a dashed limit line (today highlighted),
+ *         the hour-of-day strip for the last 30 days, and your most recent pieces.
  * Lock screen (rectangular / circular / inline) shows a compact version.
+ * Colours match the dashboard (navy, blue and coral) in dark mode, with a light version.
  *
  * Setup: paste this whole file into a new Scriptable script, name it "Gum" and run it
  * once in the app. It asks for the API URL, your API token and (optionally) the
  * dashboard URL, tests them, and stores them in the iOS Keychain. Run it again any
  * time to preview the widget, update the token after a rotation, or forget the values.
  *
- * No Supabase keys are needed: the widget only calls GET /summary on the "gum" Edge
- * Function with your personal token. The last good response is cached on the phone
- * and shown with a "Stale" mark when the network is unavailable.
+ * No Supabase keys are needed: the widget only calls GET /widget on the "gum" Edge
+ * Function with your personal token (falling back to GET /summary if the function is
+ * older). The last good response is cached on the phone and shown with a "Stale" mark
+ * when the network is unavailable.
  */
 
 const TZ = 'America/Toronto';
@@ -26,17 +31,32 @@ const REFRESH_MINUTES = 15;
 const KEYS = { url: 'gum.functionUrl', token: 'gum.apiToken', dashboard: 'gum.dashboardUrl' };
 const CACHE_FILE = 'gum-widget-cache.json';
 
-// Same palette as the dashboard (apps/web/src/styles.css).
+// The dashboard's palette (apps/web/src/styles.css) for dark mode, and a light version built
+// from the app icon's light-blue field. [light, dark] hex pairs.
+const HEX = {
+  bg: ['#eaf7ff', '#06101f'],
+  card: ['#ffffff', '#0b1d38'],
+  text: ['#0b1f3a', '#eaf4ff'],
+  muted: ['#4f6584', '#9fb2cc'],
+  brandInk: ['#1f55b8', '#8fd3ff'],
+  brandSoft: ['#d3e6fa', '#16335f'],
+  alertInk: ['#b23a3a', '#ff8f87'],
+  alertSoft: ['#fbe3e1', '#3a1b2b'],
+};
+const BRAND = '#2f6bd2'; // the gum's vibrant blue: bars, fills
+const ALERT = '#c94848'; // coral: over the limit
+const dyn = ([light, dark]) => Color.dynamic(new Color(light), new Color(dark));
 const C = {
-  bg: Color.dynamic(new Color('#f3faf7'), new Color('#0b1613')),
-  text: Color.dynamic(new Color('#11261f'), new Color('#e5f3ee')),
-  muted: Color.dynamic(new Color('#587069'), new Color('#93ada5')),
-  mint: new Color('#0f8a71'),
-  mintInk: Color.dynamic(new Color('#0b6c58'), new Color('#4fd1ae')),
-  mintSoft: Color.dynamic(new Color('#d3f1e7'), new Color('#133b31')),
-  pink: new Color('#e0457f'),
-  pinkInk: Color.dynamic(new Color('#b8285e'), new Color('#ff86b0')),
-  pinkSoft: Color.dynamic(new Color('#fbe0ea'), new Color('#45182b')),
+  bg: dyn(HEX.bg),
+  card: dyn(HEX.card),
+  text: dyn(HEX.text),
+  muted: dyn(HEX.muted),
+  brand: new Color(BRAND),
+  brandInk: dyn(HEX.brandInk),
+  brandSoft: dyn(HEX.brandSoft),
+  alert: new Color(ALERT),
+  alertInk: dyn(HEX.alertInk),
+  alertSoft: dyn(HEX.alertSoft),
 };
 
 class GumError extends Error {
@@ -75,7 +95,7 @@ function normaliseFunctionUrl(raw) {
   return String(raw || '')
     .trim()
     .replace(/\/+$/, '')
-    .replace(/\/(summary|log|undo)$/, '');
+    .replace(/\/(summary|widget|log|undo)$/, '');
 }
 
 function normaliseDashboardUrl(raw) {
@@ -97,8 +117,18 @@ function validateSettings(s) {
 
 // ---------------------------------------------------------------- API + cache
 
+/** GET /widget (everything every size needs). Falls back to GET /summary on an older function. */
 async function fetchSummary(s) {
-  const req = new Request(`${s.url}/summary`);
+  try {
+    return await fetchEndpoint(s, 'widget');
+  } catch (e) {
+    if (e.status === 404) return await fetchEndpoint(s, 'summary');
+    throw e;
+  }
+}
+
+async function fetchEndpoint(s, endpoint) {
+  const req = new Request(`${s.url}/${endpoint}`);
   req.method = 'GET';
   req.headers = { Authorization: `Bearer ${s.token}`, Accept: 'application/json' };
   req.timeoutInterval = 12;
@@ -119,7 +149,9 @@ async function fetchSummary(s) {
   if (status === 429) throw new GumError('offline', 'Too many requests right now.');
   if (status < 200 || status >= 300 || !body || typeof body.today_count !== 'number') {
     const why = body && body.message ? body.message : `The API answered with status ${status}. Check the API URL.`;
-    throw new GumError('server', why);
+    const err = new GumError('server', why);
+    err.status = status;
+    throw err;
   }
   return body;
 }
@@ -230,7 +262,23 @@ function viewModel(summary, stale, now) {
   else if (over) status = `${count - limit} over`;
   else if (count === limit) status = 'at limit';
   else status = `${limit - count} left`;
-  return { count, limit, over, last, avg: summary.avg_7d, change, status, stale };
+  const today = torontoDate(now);
+  return {
+    count,
+    limit,
+    over,
+    last,
+    avg: summary.avg_7d,
+    change,
+    status,
+    stale,
+    // Large widget extras (absent when the function only answered GET /summary).
+    days: Array.isArray(summary.days) ? summary.days : null,
+    hours: Array.isArray(summary.hours) && summary.hours.length === 24 ? summary.hours : null,
+    hoursDays: summary.hours_days || 30,
+    recent: Array.isArray(summary.recent) ? summary.recent : null,
+    today,
+  };
 }
 
 function fmtAvg(v) {
@@ -259,7 +307,7 @@ function addBar(parent, width, ratio, color) {
   const track = parent.addStack();
   track.size = new Size(width, h);
   track.cornerRadius = h / 2;
-  track.backgroundColor = C.mintSoft;
+  track.backgroundColor = C.brandSoft;
   const filled = Math.round(Math.max(0, Math.min(1, ratio)) * width);
   if (filled > 0) {
     const fill = track.addStack();
@@ -276,28 +324,32 @@ function addHeader(parent, vm, label) {
   row.centerAlignContent();
   addText(row, label, Font.semiboldRoundedSystemFont(13), C.muted);
   row.addSpacer();
-  const pill = row.addStack();
+  addPill(row, vm);
+}
+
+function addPill(parent, vm) {
+  const pill = parent.addStack();
   pill.setPadding(2, 7, 2, 7);
   pill.cornerRadius = 8;
   if (vm.stale) {
-    pill.backgroundColor = C.pinkSoft;
-    addText(pill, vm.stale.kind === 'auth' ? 'Check token' : 'Stale', Font.semiboldRoundedSystemFont(11), C.pinkInk);
+    pill.backgroundColor = C.alertSoft;
+    addText(pill, vm.stale.kind === 'auth' ? 'Check token' : 'Stale', Font.semiboldRoundedSystemFont(11), C.alertInk);
   } else {
-    pill.backgroundColor = vm.over ? C.pinkSoft : C.mintSoft;
-    addText(pill, vm.status, Font.semiboldRoundedSystemFont(11), vm.over ? C.pinkInk : C.mintInk);
+    pill.backgroundColor = vm.over ? C.alertSoft : C.brandSoft;
+    addText(pill, vm.status, Font.semiboldRoundedSystemFont(11), vm.over ? C.alertInk : C.brandInk);
   }
 }
 
-function addCount(parent, vm) {
+function addCount(parent, vm, size = 42) {
   const row = parent.addStack();
   row.layoutHorizontally();
   row.bottomAlignContent();
-  addText(row, vm.count === null ? '–' : String(vm.count), Font.boldRoundedSystemFont(42), vm.over ? C.pinkInk : C.text, {
+  addText(row, vm.count === null ? '–' : String(vm.count), Font.boldRoundedSystemFont(size), vm.over ? C.alertInk : C.text, {
     scale: 0.5,
   });
   const lim = row.addStack();
-  lim.setPadding(0, 0, 7, 0);
-  addText(lim, ` / ${vm.limit}`, Font.semiboldRoundedSystemFont(20), C.muted);
+  lim.setPadding(0, 0, Math.round(size / 6), 0);
+  addText(lim, ` / ${vm.limit}`, Font.semiboldRoundedSystemFont(Math.round(size / 2.1)), C.muted);
 }
 
 function addSince(parent, vm, now) {
@@ -330,7 +382,7 @@ function todayColumn(parent, vm, now, barWidth) {
   parent.addSpacer(2);
   addCount(parent, vm);
   parent.addSpacer(4);
-  addBar(parent, barWidth, vm.count === null ? 0 : vm.count / vm.limit, vm.over ? C.pink : C.mint);
+  addBar(parent, barWidth, vm.count === null ? 0 : vm.count / vm.limit, vm.over ? C.alert : C.brand);
   parent.addSpacer();
   addSince(parent, vm, now);
 }
@@ -356,11 +408,13 @@ function mediumWidget(settings, vm, now) {
 
   const right = row.addStack();
   right.layoutVertically();
-  right.backgroundColor = Color.dynamic(new Color('#ffffff'), new Color('#12211d'));
+  right.backgroundColor = C.card;
   right.cornerRadius = 14;
   right.setPadding(10, 12, 10, 12);
 
-  addText(right, '7-day average', Font.semiboldRoundedSystemFont(12), C.muted);
+  const avgTitle = right.addStack(); // a row with a spacer, so the card fills the width
+  addText(avgTitle, '7-day average', Font.semiboldRoundedSystemFont(12), C.muted);
+  avgTitle.addSpacer();
   const avgRow = right.addStack();
   avgRow.bottomAlignContent();
   addText(avgRow, fmtAvg(vm.avg), Font.boldRoundedSystemFont(28), C.text);
@@ -371,10 +425,247 @@ function mediumWidget(settings, vm, now) {
   addText(right, 'vs prior 7 days', Font.semiboldRoundedSystemFont(12), C.muted);
   const up = vm.change !== null && Math.round(vm.change) > 0;
   const down = vm.change !== null && Math.round(vm.change) < 0;
-  addText(right, fmtChange(vm.change), Font.boldRoundedSystemFont(20), up ? C.pinkInk : down ? C.mintInk : C.text);
+  addText(right, fmtChange(vm.change), Font.boldRoundedSystemFont(20), up ? C.alertInk : down ? C.brandInk : C.text);
   right.addSpacer();
   const foot = vm.stale ? `Offline · as of ${clockTime(vm.stale.at)}` : `Limit ${vm.limit} a day`;
-  addText(right, foot, Font.mediumRoundedSystemFont(11), vm.stale ? C.pinkInk : C.muted);
+  addText(right, foot, Font.mediumRoundedSystemFont(11), vm.stale ? C.alertInk : C.muted);
+  return w;
+}
+
+// ---------------------------------------------------------------- large widget
+
+const LARGE_WIDTH = 306; // content width of a large widget on a 6.1" iPhone (338 pt minus padding)
+const RECENT_ROWS = 4;
+const CHART_HEIGHT = 54;
+const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+
+/** Weekday (0 = Sunday) of a 'YYYY-MM-DD' date. */
+function weekdayOfKey(key) {
+  const [y, m, d] = key.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
+/** Blend two '#rrggbb' colours: t = 0 gives a, t = 1 gives b. */
+function mixHex(a, b, t) {
+  const pa = [1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16));
+  const pb = [1, 3, 5].map((i) => parseInt(b.slice(i, i + 2), 16));
+  return '#' + pa.map((v, i) => Math.round(v + (pb[i] - v) * t).toString(16).padStart(2, '0')).join('');
+}
+
+function sectionTitle(parent, left, right) {
+  const row = parent.addStack();
+  row.layoutHorizontally();
+  row.centerAlignContent();
+  addText(row, left, Font.semiboldRoundedSystemFont(12), C.muted);
+  row.addSpacer();
+  if (right) addText(row, right, Font.mediumRoundedSystemFont(11), C.muted);
+  return row;
+}
+
+/**
+ * The 14-day bars as an image. Images can't follow light/dark mode, so the bars use
+ * see-through colours that read on both backgrounds: earlier days are a lighter blue,
+ * today is solid, days over the limit are coral. The limit is a dashed line.
+ */
+function chartImage(days, limit, today, width, height) {
+  const ctx = new DrawContext();
+  ctx.size = new Size(width, height);
+  ctx.opaque = false;
+  ctx.respectScreenScale = true;
+  const n = days.length;
+  const slot = width / n;
+  const barW = Math.min(12, slot - 6);
+  const top = 4;
+  const yMax = Math.ceil(Math.max(limit, 1, ...days.map((d) => d.count)) * 1.15);
+  const y = (v) => top + (height - top) * (1 - v / yMax);
+
+  // Baseline.
+  ctx.setFillColor(new Color('#7f93b0', 0.35));
+  ctx.fillRect(new Rect(0, height - 1, width, 1));
+
+  days.forEach((d, i) => {
+    if (d.count <= 0) return;
+    const isToday = d.date === today;
+    const over = d.count > limit;
+    const x = i * slot + (slot - barW) / 2;
+    const t = y(d.count);
+    const h = height - t;
+    ctx.setFillColor(new Color(over ? ALERT : BRAND, isToday ? 1 : 0.62));
+    // One shape (overlapping fills would double the see-through colour): rounded top, square base.
+    const r = Math.min(3, h, barW / 2);
+    const bar = new Path();
+    bar.move(new Point(x, height));
+    bar.addLine(new Point(x, t + r));
+    bar.addQuadCurve(new Point(x + r, t), new Point(x, t));
+    bar.addLine(new Point(x + barW - r, t));
+    bar.addQuadCurve(new Point(x + barW, t + r), new Point(x + barW, t));
+    bar.addLine(new Point(x + barW, height));
+    bar.closeSubpath();
+    ctx.addPath(bar);
+    ctx.fillPath();
+  });
+
+  // Dashed limit line (DrawContext has no dash pattern, so draw the dashes).
+  const ly = Math.round(y(limit)) - 0.75;
+  ctx.setFillColor(new Color('#7f93b0', 0.95));
+  for (let x = 0; x < width; x += 7) ctx.fillRect(new Rect(x, ly, Math.min(4, width - x), 1.5));
+  return ctx.getImage();
+}
+
+function addChart(parent, vm, width) {
+  const avg = vm.avg === null || vm.avg === undefined ? '' : `avg ${fmtAvg(vm.avg)}/day`;
+  const change = vm.change === null ? '' : ` · ${fmtChange(vm.change)}`;
+  sectionTitle(parent, 'Last 14 days', `${avg}${change}${avg || change ? ' · ' : ''}limit ${vm.limit} ┄`);
+  parent.addSpacer(4);
+  if (!vm.days) {
+    addText(parent, 'Update the gum function to see charts.', Font.mediumRoundedSystemFont(12), C.muted);
+    return;
+  }
+  const img = parent.addImage(chartImage(vm.days, vm.limit, vm.today, width, CHART_HEIGHT));
+  img.imageSize = new Size(width, CHART_HEIGHT);
+  parent.addSpacer(2);
+  const letters = parent.addStack();
+  letters.layoutHorizontally();
+  const slot = width / vm.days.length;
+  for (const d of vm.days) {
+    const cell = letters.addStack();
+    cell.size = new Size(slot, 12);
+    cell.centerAlignContent();
+    const isToday = d.date === vm.today;
+    const t = addText(
+      cell,
+      DAY_LETTERS[weekdayOfKey(d.date)],
+      isToday ? Font.boldRoundedSystemFont(10) : Font.mediumRoundedSystemFont(10),
+      isToday ? C.brandInk : C.muted,
+    );
+    t.centerAlignText();
+  }
+}
+
+function addHourStrip(parent, vm, width) {
+  const hist = vm.hours;
+  let best = -1;
+  if (hist) hist.forEach((c, h) => (c > (best < 0 ? 0 : hist[best]) ? (best = h) : null));
+  const busiest = best < 0 ? '' : `busiest ${hourName(best)}`;
+  sectionTitle(parent, `Time of day · ${vm.hoursDays} days`, busiest);
+  parent.addSpacer(4);
+  if (!hist) return;
+  const gap = 2;
+  const cellW = (width - gap * 23) / 24;
+  const max = Math.max(...hist, 0);
+  const row = parent.addStack();
+  row.layoutHorizontally();
+  row.spacing = gap;
+  hist.forEach((c) => {
+    const cell = row.addStack();
+    cell.size = new Size(cellW, 12);
+    cell.cornerRadius = 3;
+    if (!c || !max) cell.backgroundColor = C.brandSoft;
+    else {
+      // Same ramp as the dashboard: a tint of the track colour up to full blue.
+      const t = (14 + (c / max) * 86) / 100;
+      cell.backgroundColor = Color.dynamic(new Color(mixHex(HEX.brandSoft[0], BRAND, t)), new Color(mixHex(HEX.brandSoft[1], BRAND, t)));
+    }
+  });
+  parent.addSpacer(2);
+  const axis = parent.addStack();
+  axis.layoutHorizontally();
+  ['12am', '6am', '12pm', '6pm'].forEach((label, i) => {
+    const tick = axis.addStack();
+    tick.size = new Size(i < 3 ? (cellW + gap) * 6 : 0, 11); // the last one takes what is left
+    addText(tick, label, Font.mediumRoundedSystemFont(9), C.muted);
+    tick.addSpacer();
+  });
+}
+
+function hourName(h) {
+  const suffix = h < 12 ? 'AM' : 'PM';
+  return `${h % 12 === 0 ? 12 : h % 12} ${suffix}`;
+}
+
+/** "", "Yesterday" or "Tue" for a piece, relative to today in Toronto. */
+function dayTag(iso, now) {
+  const key = torontoDate(new Date(iso));
+  if (!key || key === torontoDate(now)) return '';
+  if (key === torontoDate(new Date(now.getTime() - 24 * 3600 * 1000))) return 'Yesterday';
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short' }).format(new Date(iso));
+  } catch (e) {
+    return '';
+  }
+}
+
+function addRecent(parent, vm, now) {
+  const title = sectionTitle(parent, 'Recent', '');
+  if (vm.stale) addText(title, `Offline · as of ${clockTime(vm.stale.at)}`, Font.mediumRoundedSystemFont(11), C.alertInk);
+  parent.addSpacer(3);
+  const rows = (vm.recent || []).slice(0, RECENT_ROWS);
+  if (!rows.length) {
+    addText(parent, vm.recent ? 'No pieces yet.' : 'Update the gum function to see recent pieces.', Font.mediumRoundedSystemFont(12), C.muted);
+    return;
+  }
+  rows.forEach((p, i) => {
+    if (i) parent.addSpacer(2);
+    const row = parent.addStack();
+    row.layoutHorizontally();
+    row.centerAlignContent();
+    const time = row.addStack();
+    time.size = new Size(62, 0);
+    addText(time, p.time || clockTime(new Date(p.chewed_at)), Font.semiboldRoundedSystemFont(13), C.text);
+    time.addSpacer();
+    addText(row, p.note || 'No note', Font.regularRoundedSystemFont(13), p.note ? C.text : C.muted, { scale: 0.85 });
+    row.addSpacer();
+    const tag = dayTag(p.chewed_at, now);
+    if (tag) addText(row, ` ${tag}`, Font.mediumRoundedSystemFont(11), C.muted);
+  });
+}
+
+function largeWidget(settings, vm, now) {
+  const w = baseWidget(settings);
+  w.setPadding(14, 16, 14, 16);
+
+  // Top: today's count and bar on the left, the live "since last" time on the right.
+  const top = w.addStack();
+  top.layoutHorizontally();
+  const left = top.addStack();
+  left.layoutVertically();
+  addText(left, 'Today', Font.semiboldRoundedSystemFont(13), C.muted);
+  addCount(left, vm, 38);
+  left.addSpacer(4);
+  addBar(left, 150, vm.count === null ? 0 : vm.count / vm.limit, vm.over ? C.alert : C.brand);
+  top.addSpacer();
+  const right = top.addStack();
+  right.layoutVertically();
+  const pillRow = right.addStack();
+  pillRow.addSpacer();
+  addPill(pillRow, vm);
+  right.addSpacer();
+  const sinceLabel = right.addStack();
+  sinceLabel.addSpacer();
+  addText(sinceLabel, 'since last piece', Font.mediumRoundedSystemFont(11), C.muted);
+  const sinceRow = right.addStack();
+  sinceRow.addSpacer();
+  if (vm.last) {
+    const d = sinceRow.addDate(vm.last);
+    d.applyRelativeStyle(); // "1 hr, 5 min": counts up live without a refresh
+    d.font = Font.semiboldRoundedSystemFont(20);
+    d.textColor = C.text;
+    d.lineLimit = 1;
+    d.minimumScaleFactor = 0.6;
+    d.rightAlignText();
+  } else {
+    addText(sinceRow, 'No pieces yet', Font.semiboldRoundedSystemFont(17), C.text);
+  }
+  right.size = new Size(140, 72);
+  top.size = new Size(0, 72);
+
+  w.addSpacer(9);
+  addChart(w, vm, LARGE_WIDTH);
+  w.addSpacer(9);
+  addHourStrip(w, vm, LARGE_WIDTH);
+  w.addSpacer(9);
+  addRecent(w, vm, now); // says "Offline · as of …" in its title when the data is stale
+  w.addSpacer();
   return w;
 }
 
@@ -422,7 +713,7 @@ function messageWidget(settings, title, message, family, url) {
   }
   const w = baseWidget(settings);
   w.setPadding(15, 15, 15, 15);
-  addText(w, 'Gum', Font.boldRoundedSystemFont(17), C.mintInk);
+  addText(w, 'Gum', Font.boldRoundedSystemFont(17), C.brandInk);
   w.addSpacer(6);
   addText(w, title, Font.semiboldRoundedSystemFont(15), C.text, { lines: 2 });
   w.addSpacer(4);
@@ -450,7 +741,8 @@ async function buildWidget(settings, family, now = new Date()) {
   let w;
   if (family && family.startsWith('accessory')) w = accessoryWidget(settings, vm, now, family);
   else if (family === 'small') w = smallWidget(settings, vm, now);
-  else w = mediumWidget(settings, vm, now); // medium, large, extraLarge, or the in-app default
+  else if (family === 'large' || family === 'extraLarge') w = largeWidget(settings, vm, now);
+  else w = mediumWidget(settings, vm, now); // medium, or the in-app default
   w.refreshAfterDate = nextRefresh(now);
   return w;
 }
@@ -525,14 +817,16 @@ async function runInApp(settings) {
     menu.message = `Using ${settings.url}`;
     menu.addAction('Preview small widget');
     menu.addAction('Preview medium widget');
+    menu.addAction('Preview large widget');
     menu.addAction('Change URL or token');
     menu.addDestructiveAction('Forget URL and token');
     menu.addCancelAction('Done');
     const choice = await menu.presentSheet();
     if (choice === 0) await (await buildWidget(settings, 'small')).presentSmall();
     else if (choice === 1) await (await buildWidget(settings, 'medium')).presentMedium();
-    else if (choice === 2) settings = (await promptSettings(settings)) || settings;
-    else if (choice === 3) {
+    else if (choice === 2) await (await buildWidget(settings, 'large')).presentLarge();
+    else if (choice === 3) settings = (await promptSettings(settings)) || settings;
+    else if (choice === 4) {
       forgetSettings();
       return;
     } else return;

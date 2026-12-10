@@ -1,4 +1,4 @@
-// Gum Tracker API: POST /log, GET /summary, POST /undo
+// Gum Tracker API: POST /log, GET /summary, GET /widget, POST /undo
 //
 // Auth: "Authorization: Bearer <GUM_API_TOKEN>" (a personal token, not a
 // Supabase JWT, so this function is deployed with verify_jwt = false).

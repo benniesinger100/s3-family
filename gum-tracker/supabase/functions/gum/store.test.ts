@@ -53,6 +53,21 @@ describe('createRestStore (schema gum)', () => {
     for (const c of calls) expect(c.url.pathname).not.toMatch(/gum_/);
   });
 
+  it('lists the most recent pieces newest first, with notes, scoped to the owner', async () => {
+    const piece = { id: 'p9', chewed_at: '2026-12-10T12:00:00Z', note: 'after lunch' };
+    const { calls, fetchImpl } = recorder([[piece]]);
+    const store = createRestStore('https://ref.supabase.co', 'sb_secret_x', fetchImpl);
+    expect(await store.listRecent(OWNER, 5)).toEqual([piece]);
+    const [c] = calls;
+    expect([c.method, c.url.pathname, c.headers['Accept-Profile']]).toEqual(['GET', '/rest/v1/pieces', 'gum']);
+    expect(Object.fromEntries(c.url.searchParams)).toEqual({
+      select: 'id,chewed_at,note',
+      user_id: `eq.${OWNER}`,
+      order: 'chewed_at.desc,id.desc',
+      limit: '5',
+    });
+  });
+
   it('sends new sb_secret_ keys only as apikey, legacy JWT keys also as Bearer', async () => {
     const a = recorder([[]]);
     await createRestStore('https://ref.supabase.co', 'sb_secret_x', a.fetchImpl).getDailyLimit(OWNER);

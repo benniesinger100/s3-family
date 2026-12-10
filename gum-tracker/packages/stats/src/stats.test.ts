@@ -8,6 +8,7 @@ import {
   busiestHour,
   busiestHourSentence,
   computeSummary,
+  computeWidget,
   dailySeries,
   dateKey,
   daysBetween,
@@ -415,5 +416,67 @@ describe('formatting', () => {
     expect(percentChange(5, 4)).toBe(25);
     expect(percentChange(5, 0)).toBeNull();
     expect(percentChange(null, 4)).toBeNull();
+  });
+});
+
+describe('computeWidget', () => {
+  // Noon in Toronto on Thu 2026-12-10 (EST, UTC-5).
+  const now = Date.parse('2026-12-10T17:00:00Z');
+  const at = (iso: string) => ({ chewed_at: iso });
+
+  it('returns the summary plus 14 zero-filled Toronto days ending today', () => {
+    const pieces = [
+      at('2026-12-10T15:00:00Z'), // today 10 AM
+      at('2026-12-10T04:30:00Z'), // 11:30 PM on Dec 9 in Toronto, not today
+      at('2026-11-27T14:00:00Z'), // the oldest day in the chart
+      at('2026-11-26T14:00:00Z'), // one day too old for the chart
+    ];
+    const w = computeWidget({ pieces, now, dailyLimit: 6, recent: [] });
+    expect(w).toMatchObject(computeSummary({ pieces, now, dailyLimit: 6 }));
+    expect(w.days).toHaveLength(14);
+    expect(w.days[0]).toEqual({ date: '2026-11-27', count: 1 });
+    expect(w.days[13]).toEqual({ date: '2026-12-10', count: 1 });
+    expect(w.days[12]).toEqual({ date: '2026-12-09', count: 1 });
+    expect(w.days.reduce((n, d) => n + d.count, 0)).toBe(3);
+    expect(w.today_count).toBe(1);
+  });
+
+  it('counts the hour-of-day strip over the last 30 days, today included', () => {
+    const pieces = [
+      at('2026-12-10T13:15:00Z'), // 8 AM today
+      at('2026-11-11T13:15:00Z'), // 8 AM, 29 days ago: the oldest day counted
+      at('2026-11-10T13:15:00Z'), // 30 days ago: outside the window
+      at('2026-12-01T01:30:00Z'), // 8:30 PM on Nov 30
+    ];
+    const w = computeWidget({ pieces, now, recent: [] });
+    expect(w.hours).toHaveLength(24);
+    expect(w.hours_days).toBe(30);
+    expect(w.hours[8]).toBe(2);
+    expect(w.hours[20]).toBe(1);
+    expect(w.hours.reduce((a, b) => a + b, 0)).toBe(3);
+  });
+
+  it('lists at most 5 recent pieces with Toronto time and day labels, and uses the newest as last_chewed_at', () => {
+    const recent = [
+      { chewed_at: '2026-12-10T16:05:00Z', note: 'after lunch' },
+      { chewed_at: '2026-12-10T04:30:00Z', note: null },
+      { chewed_at: '2026-12-08T20:00:00Z', note: 'driving' },
+      { chewed_at: '2026-12-08T19:00:00Z', note: null },
+      { chewed_at: '2026-12-08T18:00:00Z', note: null },
+      { chewed_at: '2026-12-08T17:00:00Z', note: null },
+    ];
+    const w = computeWidget({ pieces: recent, now, recent });
+    expect(w.recent).toHaveLength(5);
+    expect(w.recent[0]).toEqual({ chewed_at: '2026-12-10T16:05:00.000Z', time: '11:05 AM', day: 'Today', note: 'after lunch' });
+    expect(w.recent[1]).toMatchObject({ time: '11:30 PM', day: 'Yesterday', note: null });
+    expect(w.recent[2]).toMatchObject({ time: '3:00 PM', day: 'Tue, Dec 8', note: 'driving' });
+    expect(w.last_chewed_at).toBe('2026-12-10T16:05:00.000Z');
+  });
+
+  it('handles no pieces at all', () => {
+    const w = computeWidget({ pieces: [], now, recent: [] });
+    expect(w).toMatchObject({ today_count: 0, daily_limit: 8, last_chewed_at: null, avg_7d: null, avg_prev_7d: null, recent: [] });
+    expect(w.days.every((d) => d.count === 0)).toBe(true);
+    expect(w.hours.every((h) => h === 0)).toBe(true);
   });
 });

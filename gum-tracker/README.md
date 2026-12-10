@@ -8,9 +8,9 @@ A personal tool for cutting back on chewing gum. Tap once on your iPhone to log 
 </p>
 
 The dashboard is always dark, in the app icon's colours: deep navy, the gum's vibrant blue and its frost light blue, with coral for days over your limit.
-<img src="docs/widget-preview.png" width="420" alt="Scriptable widget preview: small and medium sizes, light and dark, over limit in pink, offline with a Stale mark">
+<img src="docs/widget-preview.png" width="520" alt="Scriptable widget preview in light and dark: small (one over the limit in coral, one offline with a Stale mark), medium with the 7-day average, and large with today's count, a 14-day bar chart with a dashed limit line, the time-of-day strip and the most recent pieces">
 
-*Widget preview rendered from `widgets/gum-widget.js` with a mock of Scriptable's API; on the phone it uses the iOS system rounded font.*
+*Widget preview rendered from `widgets/gum-widget.js` with sample data and a mock of Scriptable's API (`npm run widget:preview`); on the phone it uses the iOS system rounded font.*
 
 ---
 
@@ -38,7 +38,7 @@ Gum Tracker lives in `gum-tracker/` inside the S³ repository and shares S³'s S
  │ Shortcut "Log gum"   │ ──────────────▶ │ Edge Function "gum"        │
  │ (home-screen widget, │  POST /undo     │  · Bearer GUM_API_TOKEN    │
  │  Back Tap, Action)   │                 │    (constant-time compare) │
- ├──────────────────────┤  GET /summary   │  · 30 req/min rate limit   │
+ ├──────────────────────┤  GET /widget    │  · 30 req/min rate limit   │
  │ Scriptable widget    │ ──────────────▶ │  · service role, scoped to │
  └──────────────────────┘                 │    GUM_OWNER_USER_ID       │
                                           └─────────────┬──────────────┘
@@ -74,6 +74,7 @@ supabase/
   functions/_shared/ generated copy of packages/stats (npm run sync:stats)
   templates/         sign-in email with a one-time code
 widgets/             gum-widget.js, the Scriptable widget
+  preview/           a mock of Scriptable's API that renders the widget in Chromium (previews + checks)
 scripts/             deploy and check scripts (see Deploy)
 docs/                screenshots (synthetic test data)
 .env.example         every setting, where it lives, what it is for
@@ -105,6 +106,7 @@ npm test             # stats, Edge Function handler + store, CSV tests, and a ch
 npm run typecheck
 npm run build        # production build of the PWA into apps/web/dist
 npm run e2e          # sign-in screen in Chromium against a mocked Supabase (no project, no email)
+npm run widget:preview   # runs the Scriptable widget in Chromium: every size, light and dark, checked
 ```
 
 `npm run e2e` builds the dashboard into `apps/web/dist-e2e`, serves it, and drives the sign-in screen in a real browser. It needs Playwright with Chromium, installed locally or globally: `npm i -g playwright && npx playwright install chromium`.
@@ -112,6 +114,15 @@ npm run e2e          # sign-in screen in Chromium against a mocked Supabase (no 
 **Changing the app icon.** Edit `apps/web/scripts/draw-icon.mjs`, bump `V` in `apps/web/scripts/gen-icons.mjs`, and run `npm run icons -w @gum/web` (needs Playwright with Chromium). It redraws `icons-src/gum-stick.svg` and the in-app mark `src/assets/gum-mark.svg`, and writes the favicon, the 180px Apple touch icon, the 192 and 512 PWA icons, and a maskable 512 whose artwork it shrinks into the 40% safe-zone circle. Then point `index.html` and the manifest in `vite.config.ts` at the new file names and delete the old ones.
 
 If you edit `packages/stats/src/stats.ts`, run `npm run sync:stats`. `npm test` fails if the function's copy is out of date.
+
+**Widget previews.** `npm run widget:preview` runs `widgets/gum-widget.js` against a mock of Scriptable's API (`widgets/preview/scriptable-mock.js`) in Chromium, using sample data. It renders the small, medium and large widgets in light and dark mode into `widgets/preview/out/`, plus an over-the-limit version, the offline **Stale** version (from the widget's own cache, with the network down) and the fallback for an older function without `GET /widget`. It checks each one: no script errors, one request, nothing outside the widget's padding, no clipped text, and the tap target. Add `-- --sheet docs/widget-preview.png` to redraw the README image. To try it against the deployed function, run it with your token; the token stays in Node and never enters the page:
+
+```bash
+GUM_API_URL=https://<ref>.supabase.co/functions/v1/gum GUM_API_TOKEN_FILE=<file with the token> \
+  npm run widget:preview -- --live
+```
+
+The mock lays the widget out with flexbox, close to iOS but not identical (fonts in particular), so check new layouts on the phone too.
 
 <a id="deploy"></a>
 
@@ -167,7 +178,7 @@ Keep them out of your shell history: `read -rs SUPABASE_ACCESS_TOKEN; export SUP
    export FUNCTION_URL=https://<s3-project-ref>.supabase.co/functions/v1/gum
    export SUPABASE_URL=https://<s3-project-ref>.supabase.co SUPABASE_ANON_KEY=<publishable key>
    read -rs GUM_API_TOKEN; export GUM_API_TOKEN
-   scripts/smoke-test.sh   # log, summary, undo, bad token -> 401, future time -> 400, ...
+   scripts/smoke-test.sh   # summary, widget, log, undo, bad token -> 401, future time -> 400, ...
    scripts/rls-check.sh    # anon is refused on every table and function in schema gum
    npm run check:s3 -- --compare s3-before.json --anon-key <publishable key>   # S³ unchanged and still served
    ```
@@ -250,8 +261,10 @@ If the app says the link was already used or has expired, tap **Send again** and
 5. Run it again at any time to preview the widget, change the URL or token, or forget them.
 
 What it shows:
-- **Small widget:** today's count against your limit ("3 / 8") with a progress bar, and a timer since your last piece that ticks every second without a refresh. It turns pink when you're over your limit.
+- **Small widget:** today's count against your limit ("3 / 8") with a progress bar, and a timer since your last piece that ticks every second without a refresh. It turns coral when you're over your limit.
 - **Medium widget:** adds your 7-day daily average and the change against the 7 days before.
+- **Large widget:** a small version of the dashboard. At the top, today's count and bar, and the time since your last piece ("1 hr, 5 min"), which counts up live. Then the last 14 days as bars, with a dashed line at your limit, today in solid blue and days over the limit in coral. Below that, the time-of-day strip for the last 30 days (darker means more pieces at that hour), and your 4 most recent pieces with their time and note.
+- **Colours:** the dashboard's navy, blue and coral in dark mode, and a light version in light mode. It follows the phone's appearance.
 - **Refresh and offline:** it refreshes about every 15 minutes, and just after midnight Toronto time. If it can't reach the API, it shows the last good data with a **Stale** mark.
 
 ### 4. Shortcuts
@@ -301,7 +314,7 @@ Siri works automatically: say "Log gum".
 
 1. Touch and hold an empty area of the Home Screen, then tap **Edit** > **Add Widget**.
 2. **Log gum button:** choose **Shortcuts**, pick the small single-shortcut size, and tap **Add Widget**. While the icons jiggle, tap the widget and set **Shortcut** to **Log gum**. Tapping it now runs the shortcut in place, without opening any app, and the notification confirms the log.
-3. **Glance widget:** **Edit** > **Add Widget** > **Scriptable**, small or medium (or both), then **Add Widget**. Tap the widget and set **Script** to **Gum**. Leave **When Interacting** as it is: the script sets its own tap target, the dashboard.
+3. **Glance widget:** **Edit** > **Add Widget** > **Scriptable**, small, medium or large (or several), then **Add Widget**. Tap the widget and set **Script** to **Gum**. Leave **When Interacting** as it is: the script sets its own tap target, the dashboard.
 4. Optional, Lock Screen: customise the Lock Screen, add a Scriptable widget (rectangular, circular or inline) and pick **Gum**.
 
 ### 6. Back Tap and the Action Button (optional)
@@ -326,6 +339,7 @@ Base URL: `https://<project-ref>.supabase.co/functions/v1/gum`. Every request ne
 |---|---|---|
 | `POST /log` | all optional: `{ "note": "after lunch", "chewed_at": "2026-12-09T13:05:00-05:00", "count": 2 }` | `201` with the summary + `logged` (the new rows) + `message` |
 | `GET /summary` | – | `200` with the summary + `message` |
+| `GET /widget` | – | `200` with the summary + `days`, `hours`, `hours_days`, `recent` + `message` (everything the Scriptable widget shows, in one call) |
 | `POST /undo` | – | `200` with the summary + `undone` + `message`; `404 nothing_to_undo` if nothing was logged in the last 10 minutes |
 
 The summary:
@@ -344,6 +358,18 @@ The summary:
 }
 ```
 
+`GET /widget` adds:
+
+```json
+{
+  "days": [{ "date": "2026-11-27", "count": 7 }, "… 14 days, oldest first, ending today"],
+  "hours": [0, 0, 0, 0, 0, 0, 1, 3, 6, 9, 14, 11, 8, 12, 15, 13, 10, 9, 7, 8, 6, 4, 2, 1],
+  "hours_days": 30,
+  "recent": [{ "chewed_at": "2026-12-10T19:28:00.000Z", "time": "2:28 PM", "day": "Today", "note": "after lunch" }]
+}
+```
+
+- `days` has one entry per Toronto calendar day, zero-filled. `hours` counts pieces by Toronto hour of day (0 = midnight) over the last `hours_days` days. `recent` is your 5 most recent pieces, newest first, with the time and day already formatted for Toronto.
 - `today_count` counts the current Toronto calendar day.
 - `avg_7d` is the mean pieces per day over the 7 full days before today; `avg_prev_7d` is the 7 days before that. Days before your first-ever piece are left out, and days with no pieces after that count as zero. Both are `null` with no history.
 - `count` pieces are logged one minute apart, ending at `chewed_at` (default: now).
@@ -390,7 +416,7 @@ curl -s -X POST "$FUNCTION_URL/log" -H "Authorization: Bearer $GUM_API_TOKEN" \
 
 ## Security notes
 
-- **Small, revocable token.** The phone holds only your API token. It can log, read the summary, and undo the last 10 minutes, all for your user only. It cannot read your history or touch any other account. Rotating it cuts off the old one immediately.
+- **Small, revocable token.** The phone holds only your API token. It can log, undo the last 10 minutes, read the summary, and read the widget's view (daily counts for 14 days, a 30-day time-of-day count and your 5 most recent pieces with their notes), all for your user only. It cannot read the rest of your history, change your settings or touch any other account. Rotating it cuts off the old one immediately.
 - **Server-side check.** The Edge Function compares the token in constant time (SHA-256 of both sides, then an XOR loop), uses the service role internally, and scopes every query to `GUM_OWNER_USER_ID`.
 - **Row Level Security.** It is on for every table, with policies limited to `auth.uid() = user_id` for signed-in users. The public (anon) role has no grants at all, and the internal rate-limit table is reachable only by the service role. `scripts/rls-check.sh` proves the anon key can read nothing.
 - **Database checks** back up the API's: notes of at most 140 characters, a daily limit of 1–40, and no times more than 5 minutes in the future.
@@ -412,6 +438,6 @@ You need: the dashboard URL, the API URL (both under **Phone setup & account** o
   - **Undo gum:** the same request as Log gum, to `…/gum/undo`.
 - [ ] **Add both widgets.** Home Screen **Edit > Add Widget**:
   - **Shortcuts** (small) set to **Log gum**.
-  - **Scriptable** (small or medium) with Script set to **Gum**.
+  - **Scriptable** (small, medium or large) with Script set to **Gum**.
 - [ ] **Optional extras:** Back Tap (**Settings > Accessibility > Touch > Back Tap > Double Tap > Log gum**) and the Action Button (**Settings > Action Button > Shortcut > Log gum**).
 - [ ] **Import your old CSV.** In Gum, go to **Your data > Import CSV**, pick the file, check the preview, and tap **Import**.

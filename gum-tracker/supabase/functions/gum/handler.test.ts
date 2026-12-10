@@ -29,6 +29,13 @@ function memoryStore(clock: { now: number }) {
     async lastChewedAt(userId) {
       return rows.filter((r) => r.user_id === userId).map((r) => r.chewed_at).sort().pop() ?? null;
     },
+    async listRecent(userId, n) {
+      return rows
+        .filter((r) => r.user_id === userId)
+        .sort((x, y) => y.chewed_at.localeCompare(x.chewed_at) || y.id.localeCompare(x.id))
+        .slice(0, n)
+        .map(({ id, chewed_at, note }) => ({ id, chewed_at, note }));
+    },
     async insertPieces(userId, input) {
       const created = input.map((r) => ({ ...r, id: `p${++seq}`, user_id: userId, created_at: clock.now }));
       rows.push(...created);
@@ -194,6 +201,62 @@ describe('GET /summary', () => {
     );
     expect(r.body.message).toBe('1 today (7 left). Last piece 42 min ago.');
     expect(r.res.headers.get('cache-control')).toBe('no-store');
+  });
+});
+
+describe('GET /widget', () => {
+  it('returns everything the large widget needs in one call', async () => {
+    const { call, clock, mem } = setup();
+    mem.setLimit(5);
+    await call('POST', '/log', { count: 2, note: 'after lunch' }); // two pieces around noon today
+    await call('POST', '/log', { chewed_at: '2026-12-09T22:00:00-05:00' }); // 10 PM yesterday
+    await call('POST', '/log', { chewed_at: '2026-11-20T08:15:00-05:00', note: 'old' }); // 20 days ago, 8 AM
+    clock.now += 5 * 60_000;
+    const r = await call('GET', '/widget');
+    expect(r.status).toBe(200);
+    expect(r.res.headers.get('cache-control')).toBe('no-store');
+    const w = r.body;
+    expect(w).toMatchObject({ date: '2026-12-10', today_count: 2, daily_limit: 5, remaining: 3, over_limit: false, hours_days: 30 });
+    expect(w.last_chewed_at).toBe(w.recent[0].chewed_at);
+    expect(Object.keys(w)).toEqual(expect.arrayContaining(['avg_7d', 'avg_prev_7d', 'days', 'hours', 'recent', 'message']));
+    expect(w.days).toHaveLength(14);
+    expect(w.days.at(-1)).toEqual({ date: '2026-12-10', count: 2 });
+    expect(w.days.at(-2)).toEqual({ date: '2026-12-09', count: 1 });
+    expect(w.hours).toHaveLength(24);
+    expect(w.hours[22]).toBe(1);
+    expect(w.hours[8]).toBe(1);
+    expect(w.hours.reduce((a: number, b: number) => a + b, 0)).toBe(4);
+    expect(w.recent).toHaveLength(4);
+    expect(w.recent[0]).toMatchObject({ day: 'Today', note: 'after lunch' });
+    expect(w.recent[2]).toMatchObject({ day: 'Yesterday', time: '10:00 PM', note: null });
+    expect(w.recent[3]).toMatchObject({ day: 'Fri, Nov 20', time: '8:15 AM', note: 'old' });
+    expect(w.message).toBe('2 today (3 left). Last piece 5 min ago.');
+  });
+
+  it('caps recent pieces at 5 and works with no pieces at all', async () => {
+    const empty = await setup().call('GET', '/widget');
+    expect(empty.status).toBe(200);
+    expect(empty.body).toMatchObject({ today_count: 0, last_chewed_at: null, recent: [] });
+    expect(empty.body.message).toBe('0 today (8 left). No pieces logged yet.');
+
+    const { call } = setup();
+    await call('POST', '/log', { count: 7 });
+    expect((await call('GET', '/widget')).body.recent).toHaveLength(5);
+  });
+
+  it('uses the same token check and rate limit as the other endpoints', async () => {
+    const { call, mem } = setup();
+    expect((await call('GET', '/widget', undefined, { authorization: 'Bearer wrong' })).status).toBe(401);
+    expect(mem.rate.calls).toBe(0);
+    await call('GET', '/widget');
+    expect(mem.rate.calls).toBe(1);
+    mem.rate.allowed = false;
+    const limited = await call('GET', '/widget');
+    expect(limited.status).toBe(429);
+    expect(limited.res.headers.get('retry-after')).toBe('17');
+    const post = await call('POST', '/widget');
+    expect(post.status).toBe(405);
+    expect(post.res.headers.get('allow')).toBe('GET, OPTIONS');
   });
 });
 

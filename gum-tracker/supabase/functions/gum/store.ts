@@ -81,6 +81,15 @@ export function createRestStore(supabaseUrl: string, secretKey: string, fetchImp
     firstChewedAt: (userId) => one(userId, 'asc'),
     lastChewedAt: (userId) => one(userId, 'desc'),
 
+    async listRecent(userId, limit) {
+      return await rest<PieceRow[]>('GET', 'pieces', {
+        select: 'id,chewed_at,note',
+        user_id: `eq.${userId}`,
+        order: 'chewed_at.desc,id.desc',
+        limit,
+      });
+    },
+
     async insertPieces(userId, rows) {
       return await rest<PieceRow[]>(
         'POST',

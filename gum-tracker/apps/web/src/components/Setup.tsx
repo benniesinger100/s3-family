@@ -53,7 +53,7 @@ function CopyScript() {
           ? 'Copied. In Scriptable, tap +, paste, name it "Gum" and run it once.'
           : state === 'failed'
             ? 'Could not copy. Use widgets/gum-widget.js from the repo instead.'
-            : `${widgetSource.split('\n').length} lines, from widgets/gum-widget.js.`}
+            : `Small, medium and large sizes, light and dark. ${widgetSource.split('\n').length} lines, from widgets/gum-widget.js.`}
       </span>
     </div>
   );
