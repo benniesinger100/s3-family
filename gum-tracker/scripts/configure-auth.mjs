@@ -122,5 +122,15 @@ if (!opt.yes) {
 }
 
 const patch = await fetch(api, { method: 'PATCH', headers, body: JSON.stringify(Object.fromEntries(changes)) });
-if (!patch.ok) fail(`PATCH auth config failed (${patch.status}): ${(await patch.text()).slice(0, 300)}`);
+if (!patch.ok) {
+  const text = await patch.text();
+  if (/entitlement_required/.test(text) && changes.some(([k]) => k.startsWith('mailer_'))) {
+    fail(
+      "Supabase won't change email templates on the Free plan while the project uses its built-in email sender. Nothing was changed.\n" +
+        '  Rerun with --skip-templates. Sign-in emails then carry a link instead of a code: paste it into the app.\n' +
+        '  Or add custom SMTP (Authentication > Emails > SMTP Settings) and run this again to install the code template.',
+    );
+  }
+  fail(`PATCH auth config failed (${patch.status}): ${text.slice(0, 300)}`);
+}
 console.log('Done.');

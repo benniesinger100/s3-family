@@ -10,6 +10,7 @@
     "test": "npm run check:stats-sync && vitest run",
     "test:watch": "vitest",
     "typecheck": "npm run typecheck -w @gum/stats && npm run typecheck -w @gum/web",
+    "e2e": "node apps/web/e2e/signin.e2e.mjs",
     "sync:stats": "node scripts/sync-stats.mjs",
     "check:stats-sync": "node scripts/sync-stats.mjs --check",
     "dev": "npm run dev -w @gum/web",

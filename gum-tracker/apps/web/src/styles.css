@@ -898,9 +898,32 @@ textarea:focus {
   text-align: center;
   padding: 28px 22px;
 }
-.signin-card form {
+.signin-card form,
+.signin-card > .stack {
   width: 100%;
   text-align: left;
+}
+.signin-card .button-row > .btn {
+  flex: 1 1 auto;
+}
+.link-input {
+  font-size: 16px; /* 16px stops iOS zooming into the field */
+  text-overflow: ellipsis;
+}
+.or-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-weight: 700;
+  font-size: 14px;
+}
+.or-divider::before,
+.or-divider::after {
+  content: '';
+  flex: 1;
+  height: 1.5px;
+  background: var(--border);
 }
 .signin-title {
   font-size: 30px;

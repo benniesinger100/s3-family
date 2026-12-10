@@ -48,7 +48,7 @@ Gum Tracker lives in `gum-tracker/` inside the S³ repository and shares S³'s S
 ```
 
 - **Phone (Shortcuts + Scriptable)** holds no Supabase keys, only your personal API token. The Edge Function checks it, then reads and writes with the service role, always scoped to `GUM_OWNER_USER_ID`. It selects schema `gum` on every request with PostgREST's `Accept-Profile` / `Content-Profile` headers.
-- **Dashboard** signs you in with an email code (Supabase Auth). It talks to Postgres directly under Row Level Security, through a supabase-js client created with `db: { schema: 'gum' }`. Realtime pushes pieces logged from the Shortcut onto the screen without a refresh. It works offline: new pieces queue in IndexedDB and sync when you are back online.
+- **Dashboard** signs you in from your email (Supabase Auth): paste the sign-in link into the app, or type the code if your email template has one. It talks to Postgres directly under Row Level Security, through a supabase-js client created with `db: { schema: 'gum' }`. Realtime pushes pieces logged from the Shortcut onto the screen without a refresh. It works offline: new pieces queue in IndexedDB and sync when you are back online.
 - **Isolation:**
   - **Privileges:** anon has no privileges on schema `gum` at all. Signed-in users get only the four operations the RLS policies need on `gum.pieces` and `gum.settings`. The Edge Function (service role) is the only thing that can touch `gum.rate_limits`.
   - **Secrets:** they're all prefixed `GUM_`.
@@ -99,7 +99,10 @@ Checks:
 npm test             # stats, Edge Function handler + store, CSV tests, and a check that _shared/stats.ts is in sync
 npm run typecheck
 npm run build        # production build of the PWA into apps/web/dist
+npm run e2e          # sign-in screen in Chromium against a mocked Supabase (no project, no email)
 ```
+
+`npm run e2e` builds the dashboard into `apps/web/dist-e2e`, serves it, and drives the sign-in screen in a real browser. It needs Playwright with Chromium, installed locally or globally: `npm i -g playwright && npx playwright install chromium`.
 
 If you edit `packages/stats/src/stats.ts`, run `npm run sync:stats`. `npm test` fails if the function's copy is out of date.
 
@@ -129,6 +132,8 @@ Keep them out of your shell history: `read -rs SUPABASE_ACCESS_TOKEN; export SUP
      > **Run this only after step 2.** PostgREST fails to load if an exposed schema doesn't exist, which would take S³'s API down too.
    - **Realtime:** `npm run db:apply -- --include-project-wide`. This adds `gum.pieces` to the `supabase_realtime` publication. Tables already in it, such as S³'s `items`, are untouched.
    - **Sign-in:** `npm run auth:configure -- --site-url https://<gum-app>.vercel.app`. This sets the site URL, the redirect URL and the one-time-code email template. Do it once you know the dashboard URL (step 4).
+
+     > **Free plan:** while the project uses Supabase's built-in email sender, Supabase refuses template changes, and the script says so without changing anything. Rerun it with `--skip-templates`. The sign-in email then carries a link instead of a code, and you [paste that link into the app](#2-sign-in). To get the code email instead, add custom SMTP first.
 4. **Create the Vercel project and deploy the dashboard.**
    1. Create a **new** Hobby project, e.g. `gum-tracker`: framework Other, **Root Directory `gum-tracker/apps/web`**. `apps/web/vercel.json` installs and builds from `gum-tracker/` and sets the security headers.
    2. Add two Production environment variables:
@@ -216,9 +221,15 @@ You need three values. All except the token are shown on the dashboard under **P
 
 ### 2. Sign in
 
-Enter your email and tap **Email me a code**. Type the code from the email into the app.
+1. Enter your email and tap **Email me a link**.
+2. In **Mail**, touch and hold the **Sign in** link and tap **Copy Link**. Don't tap the link itself: it would open Safari, whose login is separate from the Home Screen app's, and it would use the link up.
+3. Back in Gum, tap **Paste link** (or paste into the box). The app reads the token out of the link and signs you in. If your email has a code instead (custom SMTP and the code template), type it in the code box.
 
-Use the code rather than the link in the email. The link opens Safari, and Safari's login is separate from the Home Screen app's. You stay signed in from then on. (Optional: sign in once in Safari too, because tapping the Scriptable widget opens the dashboard in Safari.)
+You stay signed in from then on. If iOS reloads the app while you're in Mail, it comes back on the paste screen, so don't tap **Email me a link** again: each new email replaces the previous link. Links wrapped by mail security scanners (such as Outlook Safe Links) work too.
+
+If the app says the link was already used or has expired, tap **Send again** and copy the new link without opening it. Links expire after an hour.
+
+(Optional: sign in once in Safari too, by tapping the link in a separate email, because tapping the Scriptable widget opens the dashboard in Safari.)
 
 ### 3. Scriptable widget
 
@@ -359,6 +370,8 @@ curl -s -X POST "$FUNCTION_URL/log" -H "Authorization: Bearer $GUM_API_TOKEN" \
 | Widget shows **Stale** | It couldn't reach the API (no network, or the Supabase project is paused) and is showing the last good data. It retries every ~15 minutes. **Check token** means the token was rejected: run the script and update it. |
 | Widget says **Tap to set up** | The Keychain values are missing. Run the Gum script in Scriptable. |
 | No sign-in email | Check spam. The built-in sender only delivers to your Supabase organization's members and is rate-limited; wait a bit, or set up custom SMTP. |
+| "That link was already used or has expired" | The link was opened (that signs in Safari and uses it up), is over an hour old, or a newer email replaced it. Tap **Send again** and paste the newest link without opening it. |
+| "That isn't the sign-in link" | A different link was copied. In the email, touch and hold **Sign in**, then **Copy Link**. |
 | "That email has no account here" when signing in | Sign-ups are disabled and that email has no account. Use your own email, or re-enable sign-ups temporarily. |
 | Dashboard shows **Offline · N waiting** | Those pieces are saved on the phone and sync automatically when you're back online. |
 | Everything fails after a week away | Supabase paused the Free project. Restore it in the Supabase dashboard. |
@@ -371,6 +384,7 @@ curl -s -X POST "$FUNCTION_URL/log" -H "Authorization: Bearer $GUM_API_TOKEN" \
 - **Row Level Security.** It is on for every table, with policies limited to `auth.uid() = user_id` for signed-in users. The public (anon) role has no grants at all, and the internal rate-limit table is reachable only by the service role. `scripts/rls-check.sh` proves the anon key can read nothing.
 - **Database checks** back up the API's: notes of at most 140 characters, a daily limit of 1–40, and no times more than 5 minutes in the future.
 - **Web security.** CORS allows only the dashboard origin. The dashboard is served with a strict Content-Security-Policy (no inline scripts, connections only to Supabase), `frame-ancestors 'none'`, `nosniff` and a strict referrer policy (`apps/web/vercel.json`).
+- **Pasted sign-in links are never opened.** The app only reads the token out of the link and verifies it with Supabase (`verifyOtp` with `token_hash`). A link for another Supabase project is refused.
 - **No secrets in git.** `.env*` (except the examples), `supabase/functions/.env` and `.vercel/` are ignored. The token is printed once and never stored in the repo.
 
 ## Phone setup in 10 minutes
@@ -378,7 +392,7 @@ curl -s -X POST "$FUNCTION_URL/log" -H "Authorization: Bearer $GUM_API_TOKEN" \
 You need: the dashboard URL, the API URL (both under **Phone setup & account** once signed in), and your API token.
 
 - [ ] **Install the PWA.** In Safari, open the dashboard URL, then **Share > Add to Home Screen > Add**.
-- [ ] **Sign in.** Open **Gum** from the Home Screen, enter your email, and type the code from the email into the app (don't tap the link).
+- [ ] **Sign in.** Open **Gum** from the Home Screen, enter your email and tap **Email me a link**. In Mail, touch and hold the link, tap **Copy Link** (don't open it), then in Gum tap **Paste link**.
 - [ ] **Get the token onto the phone** from your password manager, or with `rotate-token.sh --copy` and Universal Clipboard.
 - [ ] **Install Scriptable and paste the script.** Install Scriptable from the App Store. In Gum, go to **Phone setup & account > Copy widget script**. In Scriptable, tap **+**, paste, name it **Gum**, and tap ▶. Paste the API URL, token and dashboard URL, and wait for **Connected**.
 - [ ] **Build the Shortcuts** ([details](#4-shortcuts)):
