@@ -125,6 +125,15 @@ export function isExpiredOrInvalid(message: string, code?: string): boolean {
   return code === 'otp_expired' || /expired|invalid/i.test(message);
 }
 
+/** Supabase's built-in email sender allows only a few sign-in emails an hour per project. */
+export function isEmailRateLimited(message: string, code?: string, status?: number): boolean {
+  return code === 'over_email_send_rate_limit' || status === 429 || /rate limit|too many/i.test(message);
+}
+
+export const RATE_LIMITED =
+  'Supabase only sends 2 sign-in emails an hour, and that limit is used up. If an earlier email arrived, tap ' +
+  '"I already have a link or code" and paste its newest link. Otherwise try again in an hour.';
+
 // ---------------------------------------------------------------------------------------------
 // Pending sign-in: iOS can reload a Home Screen app while you're in Mail copying the link.
 // Remember that a code was sent (and to whom) so the app comes back on the "paste it" screen

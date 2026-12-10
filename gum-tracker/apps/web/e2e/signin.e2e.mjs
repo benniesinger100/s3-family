@@ -48,7 +48,7 @@ function session() {
 async function openPage(browser) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP });
-  const calls = { otp: [], verify: [] };
+  const calls = { otp: [], verify: [], rateLimited: false };
   const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
   await ctx.routeWebSocket(/\/realtime\/v1\//, () => {}); // accept and stay quiet
   await ctx.route(`${SUPA}/**`, async (route) => {
@@ -56,6 +56,7 @@ async function openPage(browser) {
     const { pathname } = new URL(req.url());
     if (pathname === '/auth/v1/otp') {
       calls.otp.push(req.postDataJSON());
+      if (calls.rateLimited) return json(route, 429, { code: 429, error_code: 'over_email_send_rate_limit', msg: 'email rate limit exceeded' });
       return json(route, 200, {});
     }
     if (pathname === '/auth/v1/verify') {
@@ -133,6 +134,19 @@ const tests = [
     await page.getByRole('button', { name: 'Sign in with link' }).click();
     assert.match(await alertText(page), /isn't the sign-in link/);
     assert.equal(calls.verify.length, 0);
+  }],
+  ['when the email limit is used up, "I already have a link or code" still lets you paste a link', async ({ page, calls }) => {
+    calls.rateLimited = true;
+    await page.goto(APP);
+    await page.getByLabel('Email', { exact: true }).fill(EMAIL);
+    await page.getByRole('button', { name: 'Email me a link' }).click();
+    assert.match(await alertText(page), /only sends 2 sign-in emails an hour/);
+    await page.getByRole('button', { name: 'I already have a link or code' }).click();
+    await linkBox(page).fill(link(GOOD));
+    await page.getByRole('button', { name: 'Sign in with link' }).click();
+    await signedIn(page);
+    assert.equal(calls.otp.length, 1, 'no second email was requested');
+    assert.equal(calls.verify[0].token_hash, GOOD);
   }],
   ['typing the code still works', async ({ page, calls }) => {
     await toLinkStep(page);

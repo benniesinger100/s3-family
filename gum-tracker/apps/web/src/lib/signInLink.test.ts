@@ -4,6 +4,7 @@ import {
   PENDING_KEY,
   PENDING_TTL_MS,
   clearPending,
+  isEmailRateLimited,
   isExpiredOrInvalid,
   loadPending,
   parsePastedSignIn,
@@ -125,5 +126,14 @@ describe('pending sign-in', () => {
     savePending(s, 'me@example.com', 10_000);
     clearPending(s);
     expect(loadPending(s, 10_000)).toBeNull();
+  });
+});
+
+describe('isEmailRateLimited', () => {
+  it("spots Supabase's email rate limit by code, status or message", () => {
+    expect(isEmailRateLimited('email rate limit exceeded', 'over_email_send_rate_limit', 429)).toBe(true);
+    expect(isEmailRateLimited('email rate limit exceeded')).toBe(true);
+    expect(isEmailRateLimited('For security purposes, you can only request this after 42 seconds.', undefined, 429)).toBe(true);
+    expect(isEmailRateLimited('Signups not allowed for otp', 'otp_disabled', 422)).toBe(false);
   });
 });

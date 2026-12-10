@@ -236,7 +236,7 @@ The icon is a blue stick of gum sliding out of its wrapper. iOS copies the icon 
 
 You stay signed in from then on. If iOS reloads the app while you're in Mail, it comes back on the paste screen, so don't tap **Email me a link** again: each new email replaces the previous link. Links wrapped by mail security scanners (such as Outlook Safe Links) work too.
 
-If the app says the link was already used or has expired, tap **Send again** and copy the new link without opening it. Links expire after an hour.
+If the app says the link was already used or has expired, tap **Send again** and copy the new link without opening it. Links expire after an hour. Supabase's built-in sender only sends 2 emails an hour, so if you already have a recent email, tap **I already have a link or code** on the first screen instead of sending another.
 
 (Optional: sign in once in Safari too, by tapping the link in a separate email, because tapping the Scriptable widget opens the dashboard in Safari.)
 
@@ -379,6 +379,7 @@ curl -s -X POST "$FUNCTION_URL/log" -H "Authorization: Bearer $GUM_API_TOKEN" \
 | Widget shows **Stale** | It couldn't reach the API (no network, or the Supabase project is paused) and is showing the last good data. It retries every ~15 minutes. **Check token** means the token was rejected: run the script and update it. |
 | Widget says **Tap to set up** | The Keychain values are missing. Run the Gum script in Scriptable. |
 | No sign-in email | Check spam. The built-in sender only delivers to your Supabase organization's members and is rate-limited; wait a bit, or set up custom SMTP. |
+| "Supabase only sends 2 sign-in emails an hour" | The built-in sender's limit (2 emails an hour for the whole project) is used up. If an earlier email arrived, tap **I already have a link or code** and paste its newest link. Otherwise wait an hour, or set up custom SMTP to raise the limit. |
 | "That link was already used or has expired" | The link was opened (that signs in Safari and uses it up), is over an hour old, or a newer email replaced it. Tap **Send again** and paste the newest link without opening it. |
 | "That isn't the sign-in link" | A different link was copied. In the email, touch and hold **Sign in**, then **Copy Link**. |
 | "That email has no account here" when signing in | Sign-ups are disabled and that email has no account. Use your own email, or re-enable sign-ups temporarily. |

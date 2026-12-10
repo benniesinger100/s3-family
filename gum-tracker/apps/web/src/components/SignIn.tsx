@@ -3,7 +3,9 @@ import { supabase } from '../lib/supabase';
 import { errorMessage } from '../lib/time';
 import {
   LINK_PROBLEMS,
+  RATE_LIMITED,
   clearPending,
+  isEmailRateLimited,
   isExpiredOrInvalid,
   loadPending,
   parsePastedSignIn,
@@ -23,6 +25,8 @@ export function SignIn() {
   const [code, setCode] = useState('');
   const [link, setLink] = useState('');
   const [step, setStep] = useState<'email' | 'code'>(pending ? 'code' : 'email');
+  // False when you skipped ahead with "I already have a link or code" (nothing was just sent).
+  const [sent, setSent] = useState(Boolean(pending));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -40,15 +44,19 @@ export function SignIn() {
       savePending(localStorage, email.trim());
       setLink('');
       setCode('');
+      setSent(true);
       setStep('code');
     } catch (err) {
       const msg = errorMessage(err);
+      const { code, status } = (err ?? {}) as { code?: string; status?: number };
       setError(
         /signups? not allowed/i.test(msg)
           ? 'That email has no account here. Gum Tracker is single-user.'
-          : navigator.onLine
-            ? msg
-            : "You're offline. Connect to sign in.",
+          : isEmailRateLimited(msg, code, status)
+            ? RATE_LIMITED
+            : navigator.onLine
+              ? msg
+              : "You're offline. Connect to sign in.",
       );
     } finally {
       setBusy(false);
@@ -71,8 +79,23 @@ export function SignIn() {
     }
   }
 
-  const verifyCode = (token: string) =>
-    run(() => supabase.auth.verifyOtp({ email: email.trim(), token, type: 'email' }), CODE_PROBLEM);
+  const verifyCode = (token: string) => {
+    if (!email.trim()) {
+      setError('Tap Change email, enter your email, then come back and type the code.');
+      return Promise.resolve();
+    }
+    return run(() => supabase.auth.verifyOtp({ email: email.trim(), token, type: 'email' }), CODE_PROBLEM);
+  };
+
+  // Go straight to the paste step without sending an email: for a link or code you already have
+  // (from an earlier email, or when the hourly email limit is used up).
+  function haveLinkOrCode() {
+    if (email.trim()) localStorage.setItem(EMAIL_KEY, email.trim());
+    savePending(localStorage, email.trim());
+    setError(null);
+    setSent(false);
+    setStep('code');
+  }
 
   async function verifyLink(text: string) {
     const parsed = parsePastedSignIn(text, SUPABASE_URL);
@@ -145,12 +168,22 @@ export function SignIn() {
             <button className="btn btn-primary" disabled={busy || !email.trim()}>
               {busy ? 'Sending…' : 'Email me a link'}
             </button>
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={haveLinkOrCode}>
+              I already have a link or code
+            </button>
           </form>
         ) : (
           <div className="stack">
             <p className="muted">
-              We emailed <strong>{email}</strong>. Paste the sign-in link from that email below, or type its code if it
-              has one. Don't open the link: on iPhone that signs in Safari, not this app.
+              {sent ? (
+                <>
+                  We emailed <strong>{email}</strong>. Paste the sign-in link from that email below, or type its code if it
+                  has one.
+                </>
+              ) : (
+                <>Paste the newest sign-in link from your email below, or type its code.</>
+              )}{' '}
+              Don't open the link: on iPhone that signs in Safari, not this app.
             </p>
 
             <form onSubmit={onLinkSubmit} className="stack" aria-label="Sign in with the link">
