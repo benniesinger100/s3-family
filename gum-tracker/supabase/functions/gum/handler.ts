@@ -6,6 +6,7 @@
 
 import {
   DAY_MS,
+  MINUTE_MS,
   UNDO_WINDOW_MS,
   WIDGET_HOUR_DAYS,
   WIDGET_RECENT,
@@ -20,6 +21,7 @@ import {
   todayPhrase,
   toIso,
   validateLogInput,
+  type PieceSource,
   type Summary,
 } from '../_shared/stats.ts';
 
@@ -34,16 +36,22 @@ export interface RateLimitResult {
   retryAfterSeconds: number;
 }
 
+export interface UserSettings {
+  daily_limit: number | null;
+  quick_repeat_minutes: number | null;
+}
+
 /** Everything the handler needs from the database, scoped by user id. */
 export interface GumStore {
-  getDailyLimit(userId: string): Promise<number | null>;
-  /** chewed_at of every piece with chewed_at >= sinceIso. */
-  listChewedAtSince(userId: string, sinceIso: string): Promise<string[]>;
+  /** The user's settings row, or null if they never changed a setting. */
+  getSettings(userId: string): Promise<UserSettings | null>;
+  /** chewed_at and source of every piece with chewed_at >= sinceIso, oldest first. */
+  listPiecesSince(userId: string, sinceIso: string): Promise<{ chewed_at: string; source: PieceSource | null }[]>;
   firstChewedAt(userId: string): Promise<string | null>;
   lastChewedAt(userId: string): Promise<string | null>;
   /** The most recent pieces by chewed_at, newest first. */
   listRecent(userId: string, limit: number): Promise<PieceRow[]>;
-  insertPieces(userId: string, rows: { chewed_at: string; note: string | null }[]): Promise<PieceRow[]>;
+  insertPieces(userId: string, rows: { chewed_at: string; note: string | null; source: PieceSource }[]): Promise<PieceRow[]>;
   /** Delete the most recently logged piece (by created_at) logged at or after sinceIso. */
   deleteLatestLoggedSince(userId: string, sinceIso: string): Promise<PieceRow | null>;
   rateLimitHit(bucket: string, limit: number, windowSeconds: number): Promise<RateLimitResult>;
@@ -66,6 +74,17 @@ export interface HandlerConfig {
 const MIN_TOKEN_LENGTH = 32;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROUTES: Record<string, string> = { log: 'POST', summary: 'GET', widget: 'GET', undo: 'POST' };
+/** A single /log within this long of now is a tap; back-dated or batched pieces are backfill. */
+const TAP_WINDOW_MS = 2 * MINUTE_MS;
+
+/**
+ * How a POST /log counts for short gaps: a plain "log it now" (the Shortcut's normal call)
+ * is a tap; a back-dated piece or a batch (count > 1, spaced a minute apart) is backfill,
+ * like the dashboard's "Add past pieces".
+ */
+export function logSource(chewedAtMs: number, count: number, nowMs: number): PieceSource {
+  return count === 1 && Math.abs(nowMs - chewedAtMs) <= TAP_WINDOW_MS ? 'tap' : 'backfill';
+}
 
 class HttpError extends Error {
   constructor(
@@ -134,16 +153,17 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
     const today = dateKey(atMs);
     // 14 full days for the averages + today.
     const since = toIso(startOfDay(addDays(today, -14)));
-    const [limit, chewed, first, last] = await Promise.all([
-      cfg.store.getDailyLimit(userId),
-      cfg.store.listChewedAtSince(userId, since),
+    const [settings, pieces, first, last] = await Promise.all([
+      cfg.store.getSettings(userId),
+      cfg.store.listPiecesSince(userId, since),
       cfg.store.firstChewedAt(userId),
       cfg.store.lastChewedAt(userId),
     ]);
     return computeSummary({
-      pieces: chewed.map((c) => ({ chewed_at: c })),
+      pieces,
       now: atMs,
-      dailyLimit: limit,
+      dailyLimit: settings?.daily_limit,
+      quickRepeatMinutes: settings?.quick_repeat_minutes,
       firstChewedAt: first,
       lastChewedAt: last,
     });
@@ -167,7 +187,8 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       throw new HttpError(400, parsed.error, parsed.message, parsed.field ? { field: parsed.field } : {});
     }
     const { note, chewedAtMs, count } = parsed.value;
-    const rows = staggeredTimes(chewedAtMs, count).map((ms) => ({ chewed_at: toIso(ms), note }));
+    const source = logSource(chewedAtMs, count, t);
+    const rows = staggeredTimes(chewedAtMs, count).map((ms) => ({ chewed_at: toIso(ms), note, source }));
     const logged = await cfg.store.insertPieces(userId, rows);
     const summary = await summaryFor(userId, t);
 
@@ -195,16 +216,17 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
     const t = now();
     // 30 days for the hour strip; that also covers the 15 days the averages need.
     const since = toIso(startOfDay(addDays(dateKey(t), -(Math.max(WIDGET_HOUR_DAYS, 15) - 1))));
-    const [limit, chewed, first, recent] = await Promise.all([
-      cfg.store.getDailyLimit(userId),
-      cfg.store.listChewedAtSince(userId, since),
+    const [settings, pieces, first, recent] = await Promise.all([
+      cfg.store.getSettings(userId),
+      cfg.store.listPiecesSince(userId, since),
       cfg.store.firstChewedAt(userId),
       cfg.store.listRecent(userId, WIDGET_RECENT),
     ]);
     const data = computeWidget({
-      pieces: chewed.map((c) => ({ chewed_at: c })),
+      pieces,
       now: t,
-      dailyLimit: limit,
+      dailyLimit: settings?.daily_limit,
+      quickRepeatMinutes: settings?.quick_repeat_minutes,
       firstChewedAt: first,
       recent,
     });

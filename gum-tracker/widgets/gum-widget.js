@@ -12,6 +12,10 @@
  * Large:  a mini dashboard: today's count and bar with a live "since last" time,
  *         the last 14 days as bars with a dashed limit line (today highlighted),
  *         the hour-of-day strip for the last 30 days, and your most recent pieces.
+ * Short gaps: until N minutes (your "short gap" setting, 30 by default) have passed since the
+ *         last piece, the timer turns red and counts down instead: "30-min mark in 18:24".
+ *         At the mark it goes back to the normal "since last piece" timer. Medium and large
+ *         also show today's short gaps, and large shows each day's count under the 14-day bars.
  * Lock screen (rectangular / circular / inline) shows a compact version.
  * Colours match the dashboard (navy, blue and coral) in dark mode, with a light version.
  *
@@ -231,10 +235,24 @@ function secondsToTorontoMidnight(d) {
   }
 }
 
-function nextRefresh(now) {
+function nextRefresh(now, vm) {
   const regular = REFRESH_MINUTES * 60;
   const midnight = secondsToTorontoMidnight(now) + 30;
-  return new Date(now.getTime() + Math.min(regular, midnight) * 1000);
+  let secs = Math.min(regular, midnight);
+  // Ask iOS to redraw right after the N-minute mark, so the red countdown turns back into the
+  // normal timer. iOS decides the exact moment; the countdown would show 0:00 and count up if it
+  // were late, which is why the label also says when the mark is.
+  if (vm && quickActive(vm, now)) secs = Math.min(secs, (vm.quickUntil.getTime() - now.getTime()) / 1000 + 2);
+  return new Date(now.getTime() + Math.max(1, secs) * 1000);
+}
+
+/** True while the N-minute mark after the last piece is still ahead. */
+function quickActive(vm, now) {
+  return !!vm.quickUntil && vm.quickUntil.getTime() > now.getTime();
+}
+
+function shortGapsText(n) {
+  return `${n} short gap${n === 1 ? '' : 's'}`;
 }
 
 function clockTime(d) {
@@ -263,8 +281,15 @@ function viewModel(summary, stale, now) {
   else if (count === limit) status = 'at limit';
   else status = `${limit - count} left`;
   const today = torontoDate(now);
+  const quickUntil = summary.quick_repeat_until ? new Date(summary.quick_repeat_until) : null;
+  const shortDays = Array.isArray(summary.short_gaps_14d) ? summary.short_gaps_14d : null;
   return {
     count,
+    // Short gaps (absent from an older function: then nothing turns red).
+    quickMinutes: summary.quick_repeat_minutes || 30,
+    quickUntil: quickUntil && !isNaN(quickUntil.getTime()) ? quickUntil : null,
+    shortToday: sameDay && typeof summary.short_gaps_today === 'number' ? summary.short_gaps_today : null,
+    shortDays,
     limit,
     over,
     last,
@@ -352,7 +377,27 @@ function addCount(parent, vm, size = 42) {
   addText(lim, ` / ${vm.limit}`, Font.semiboldRoundedSystemFont(Math.round(size / 2.1)), C.muted);
 }
 
+/** The red countdown to the N-minute mark: "30-min mark in" over a ticking 18:24. */
+function addQuickCountdown(parent, vm, size, align) {
+  const label = addText(parent, `${vm.quickMinutes}-min mark in`, Font.semiboldRoundedSystemFont(11), C.alertInk);
+  const d = parent.addDate(vm.quickUntil);
+  d.applyTimerStyle(); // counts down to the mark without a widget refresh
+  d.font = Font.boldRoundedSystemFont(size);
+  d.textColor = C.alertInk;
+  d.lineLimit = 1;
+  d.minimumScaleFactor = 0.6;
+  if (align === 'right') {
+    label.rightAlignText();
+    d.rightAlignText();
+  } else d.leftAlignText();
+  return d;
+}
+
 function addSince(parent, vm, now) {
+  if (quickActive(vm, now)) {
+    addQuickCountdown(parent, vm, 22);
+    return;
+  }
   addText(parent, 'since last piece', Font.mediumRoundedSystemFont(11), C.muted);
   if (!vm.last) {
     addText(parent, 'No pieces yet', Font.semiboldRoundedSystemFont(17), C.text);
@@ -421,14 +466,17 @@ function mediumWidget(settings, vm, now) {
   const per = avgRow.addStack();
   per.setPadding(0, 0, 4, 0);
   addText(per, vm.avg === null ? '' : ' /day', Font.semiboldRoundedSystemFont(14), C.muted);
-  right.addSpacer(6);
+  right.addSpacer(4);
   addText(right, 'vs prior 7 days', Font.semiboldRoundedSystemFont(12), C.muted);
   const up = vm.change !== null && Math.round(vm.change) > 0;
   const down = vm.change !== null && Math.round(vm.change) < 0;
   addText(right, fmtChange(vm.change), Font.boldRoundedSystemFont(20), up ? C.alertInk : down ? C.brandInk : C.text);
   right.addSpacer();
-  const foot = vm.stale ? `Offline · as of ${clockTime(vm.stale.at)}` : `Limit ${vm.limit} a day`;
-  addText(right, foot, Font.mediumRoundedSystemFont(11), vm.stale ? C.alertInk : C.muted);
+  if (vm.stale) addText(right, `Offline · as of ${clockTime(vm.stale.at)}`, Font.mediumRoundedSystemFont(11), C.alertInk);
+  else if (vm.shortToday !== null) {
+    const n = vm.shortToday;
+    addText(right, `${shortGapsText(n)} today`, Font.semiboldRoundedSystemFont(12), n > 0 ? C.alertInk : C.muted);
+  } else addText(right, `Limit ${vm.limit} a day`, Font.mediumRoundedSystemFont(11), C.muted);
   return w;
 }
 
@@ -540,6 +588,19 @@ function addChart(parent, vm, width) {
     );
     t.centerAlignText();
   }
+  // Each day's short gaps, as small red numbers under the letters (blank for none).
+  if (vm.shortDays && vm.shortDays.some((d) => d.count > 0)) {
+    const nums = parent.addStack();
+    nums.layoutHorizontally();
+    for (const d of vm.days) {
+      const cell = nums.addStack();
+      cell.size = new Size(slot, 11);
+      cell.centerAlignContent();
+      const hit = vm.shortDays.find((x) => x.date === d.date);
+      const t = addText(cell, hit && hit.count > 0 ? String(hit.count) : ' ', Font.boldRoundedSystemFont(9), C.alertInk);
+      t.centerAlignText();
+    }
+  }
 }
 
 function addHourStrip(parent, vm, width) {
@@ -599,7 +660,7 @@ function addRecent(parent, vm, now) {
   const title = sectionTitle(parent, 'Recent', '');
   if (vm.stale) addText(title, `Offline · as of ${clockTime(vm.stale.at)}`, Font.mediumRoundedSystemFont(11), C.alertInk);
   parent.addSpacer(3);
-  const rows = (vm.recent || []).slice(0, RECENT_ROWS);
+  const rows = (vm.recent || []).slice(0, vm.shortToday !== null ? RECENT_ROWS - 1 : RECENT_ROWS);
   if (!rows.length) {
     addText(parent, vm.recent ? 'No pieces yet.' : 'Update the gum function to see recent pieces.', Font.mediumRoundedSystemFont(12), C.muted);
     return;
@@ -633,6 +694,11 @@ function largeWidget(settings, vm, now) {
   addCount(left, vm, 38);
   left.addSpacer(4);
   addBar(left, 150, vm.count === null ? 0 : vm.count / vm.limit, vm.over ? C.alert : C.brand);
+  if (vm.shortToday !== null) {
+    left.addSpacer(4);
+    const n = vm.shortToday;
+    addText(left, `${shortGapsText(n)} today`, Font.semiboldRoundedSystemFont(11), n > 0 ? C.alertInk : C.muted);
+  }
   top.addSpacer();
   const right = top.addStack();
   right.layoutVertically();
@@ -640,12 +706,22 @@ function largeWidget(settings, vm, now) {
   pillRow.addSpacer();
   addPill(pillRow, vm);
   right.addSpacer();
+  const quick = quickActive(vm, now);
   const sinceLabel = right.addStack();
   sinceLabel.addSpacer();
-  addText(sinceLabel, 'since last piece', Font.mediumRoundedSystemFont(11), C.muted);
+  if (quick) addText(sinceLabel, `${vm.quickMinutes}-min mark in`, Font.semiboldRoundedSystemFont(11), C.alertInk);
+  else addText(sinceLabel, 'since last piece', Font.mediumRoundedSystemFont(11), C.muted);
   const sinceRow = right.addStack();
   sinceRow.addSpacer();
-  if (vm.last) {
+  if (quick) {
+    const d = sinceRow.addDate(vm.quickUntil);
+    d.applyTimerStyle(); // counts down to the mark
+    d.font = Font.boldRoundedSystemFont(22);
+    d.textColor = C.alertInk;
+    d.lineLimit = 1;
+    d.minimumScaleFactor = 0.6;
+    d.rightAlignText();
+  } else if (vm.last) {
     const d = sinceRow.addDate(vm.last);
     d.applyRelativeStyle(); // "1 hr, 5 min": counts up live without a refresh
     d.font = Font.semiboldRoundedSystemFont(20);
@@ -656,8 +732,10 @@ function largeWidget(settings, vm, now) {
   } else {
     addText(sinceRow, 'No pieces yet', Font.semiboldRoundedSystemFont(17), C.text);
   }
-  right.size = new Size(140, 72);
-  top.size = new Size(0, 72);
+  // The short-gap line under the bar needs a taller top row (and one recent piece fewer).
+  const topH = vm.shortToday !== null ? 86 : 72;
+  right.size = new Size(140, topH);
+  top.size = new Size(0, topH);
 
   w.addSpacer(9);
   addChart(w, vm, LARGE_WIDTH);
@@ -688,7 +766,17 @@ function accessoryWidget(settings, vm, now, family) {
   // accessoryRectangular: three short lines. The timer gets its own line because
   // iOS stretches timer-style dates to fill their row.
   addText(w, `Gum ${count} / ${vm.limit}${vm.over ? ' · over' : ''}${vm.stale ? ' · stale' : ''}`, Font.boldRoundedSystemFont(15), Color.white());
-  if (vm.last) {
+  if (quickActive(vm, now)) {
+    // The lock screen is monochrome, so the words carry the warning.
+    const d = w.addDate(vm.quickUntil);
+    d.applyTimerStyle();
+    d.font = Font.semiboldRoundedSystemFont(15);
+    d.textColor = Color.white();
+    d.lineLimit = 1;
+    d.minimumScaleFactor = 0.7;
+    d.leftAlignText();
+    addText(w, `to the ${vm.quickMinutes}-min mark`, Font.mediumRoundedSystemFont(12), Color.white());
+  } else if (vm.last) {
     const d = w.addDate(vm.last);
     if (now - vm.last < 24 * 3600 * 1000) d.applyTimerStyle();
     else d.applyRelativeStyle();
@@ -743,7 +831,7 @@ async function buildWidget(settings, family, now = new Date()) {
   else if (family === 'small') w = smallWidget(settings, vm, now);
   else if (family === 'large' || family === 'extraLarge') w = largeWidget(settings, vm, now);
   else w = mediumWidget(settings, vm, now); // medium, or the in-app default
-  w.refreshAfterDate = nextRefresh(now);
+  w.refreshAfterDate = nextRefresh(now, vm);
   return w;
 }
 

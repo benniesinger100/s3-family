@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { computeSummary, dailySeries, dateKey, formatDayLabel, gapsForDay, hourHistogram } from '@gum/stats';
+import { computeSummary, dailySeries, dateKey, formatDayLabel, gapsForDay, hourHistogram, shortGaps } from '@gum/stats';
 import { useGum } from './lib/useGum';
 import { useNow } from './lib/useNow';
 import { errorMessage } from './lib/time';
@@ -31,9 +31,20 @@ export function Dashboard({ session }: { session: Session }) {
   piecesRef.current = gum.pieces;
 
   const summary = useMemo(
-    () => computeSummary({ pieces: gum.pieces, now, dailyLimit: gum.limit, firstChewedAt: gum.firstMs, lastChewedAt: gum.lastMs }),
-    [gum.pieces, now, gum.limit, gum.firstMs, gum.lastMs],
+    () =>
+      computeSummary({
+        pieces: gum.pieces,
+        now,
+        dailyLimit: gum.limit,
+        quickRepeatMinutes: gum.quickRepeat,
+        firstChewedAt: gum.firstMs,
+        lastChewedAt: gum.lastMs,
+      }),
+    [gum.pieces, now, gum.limit, gum.quickRepeat, gum.firstMs, gum.lastMs],
   );
+  // Short gaps over every loaded piece, recomputed from timestamps on every change.
+  const quickGaps = useMemo(() => shortGaps(gum.pieces, gum.quickRepeat), [gum.pieces, gum.quickRepeat]);
+  const quickNextById = useMemo(() => new Map([...quickGaps.next].map(([p, g]) => [p.id, g])), [quickGaps]);
   const gaps = useMemo(() => gapsForDay(gum.pieces, todayKey), [gum.pieces, todayKey]);
   const series = useMemo(() => dailySeries(gum.pieces, todayKey, 14), [gum.pieces, todayKey]);
   const hist = useMemo(() => hourHistogram(gum.pieces, now, 30), [gum.pieces, now]);
@@ -56,7 +67,7 @@ export function Dashboard({ session }: { session: Session }) {
   }, []);
 
   async function logNow() {
-    const [id] = await actions.logPieces([Date.now()]);
+    const [id] = await actions.logPieces([Date.now()], null, 'tap');
     const count = summary.today_count + 1;
     const over = count - summary.daily_limit;
     show(`Logged · ${count} today${over > 0 ? ` (${over} over)` : ''}`, {
@@ -68,7 +79,7 @@ export function Dashboard({ session }: { session: Session }) {
   }
 
   async function addPast(times: number[], note: string | null, chewedAtMs: number) {
-    const ids = await actions.logPieces(times, note);
+    const ids = await actions.logPieces(times, note, 'backfill');
     const day = formatDayLabel(dateKey(chewedAtMs), todayKey);
     show(`Added ${ids.length} piece${ids.length === 1 ? '' : 's'} · ${day}`, { actions: [{ label: 'Undo', onClick: () => void undo(ids) }] });
   }
@@ -104,10 +115,17 @@ export function Dashboard({ session }: { session: Session }) {
       )}
       <main className={`layout ${gum.status === 'loading' ? 'is-loading' : ''}`}>
         <div className="col">
-          <Hero lastMs={summary.last_chewed_at ? Date.parse(summary.last_chewed_at) : null} over={summary.over_limit} loading={gum.status === 'loading'} onLog={() => void logNow()} />
-          <TodayCard summary={summary} loading={gum.status === 'loading'} onLimit={actions.setLimit} />
+          <Hero
+            lastMs={summary.last_chewed_at ? Date.parse(summary.last_chewed_at) : null}
+            over={summary.over_limit}
+            loading={gum.status === 'loading'}
+            quickUntil={summary.quick_repeat_until ? Date.parse(summary.quick_repeat_until) : null}
+            quickMinutes={summary.quick_repeat_minutes}
+            onLog={() => void logNow()}
+          />
+          <TodayCard summary={summary} loading={gum.status === 'loading'} onLimit={actions.setLimit} onQuickRepeat={actions.setQuickRepeat} />
           <Figures summary={summary} gaps={gaps} />
-          <Chart14 series={series} limit={summary.daily_limit} today={todayKey} />
+          <Chart14 series={series} shortGaps={summary.short_gaps_14d} quickMinutes={summary.quick_repeat_minutes} limit={summary.daily_limit} today={todayKey} />
           <HourStrip hist={hist} />
         </div>
         <div className="col">
@@ -115,6 +133,7 @@ export function Dashboard({ session }: { session: Session }) {
             pieces={gum.pieces}
             todayKey={todayKey}
             limit={summary.daily_limit}
+            gaps={quickGaps}
             online={gum.online}
             onEdit={(p) => setEditing({ piece: p, focusNote: false })}
             onLoadOlder={actions.loadOlder}
@@ -132,6 +151,8 @@ export function Dashboard({ session }: { session: Session }) {
       <EditPieceModal
         piece={editing?.piece ?? null}
         focusNote={editing?.focusNote}
+        quickNext={editing ? quickNextById.get(editing.piece.id) ?? null : null}
+        quickMinutes={summary.quick_repeat_minutes}
         onClose={() => setEditing(null)}
         onSave={async (id, patch) => {
           await actions.updatePiece(id, patch);

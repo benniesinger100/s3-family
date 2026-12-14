@@ -22,6 +22,9 @@
   --alert: #c94848; /* over the limit, delete, error toasts */
   --alert-ink: #ff8f87;
   --alert-soft: #3a1b2b;
+  /* Short gaps ("quick repeats"): the red New piece button (white text on it is 5.6:1) and
+     the red flags and numbers in history and the chart, which use --alert-ink (7.6:1 on cards). */
+  --quick: #c62828;
   --bg: #06101f;
   --surface: #0b1d38;
   --surface-2: #12284a;
@@ -353,6 +356,32 @@ textarea {
     inset 0 -6px 0 rgb(11 31 58 / 0.14);
 }
 
+.new-piece.is-quick {
+  color: #fff;
+  gap: 2px;
+  background: radial-gradient(circle at 32% 26%, #e5484d 0%, var(--quick) 55%, #a61b1b 100%);
+  box-shadow:
+    0 0 0 10px color-mix(in srgb, var(--quick) 45%, var(--surface)),
+    0 18px 36px -14px rgb(229 72 77 / 0.45),
+    inset 0 -6px 0 rgb(0 0 0 / 0.18);
+}
+.quick-countdown {
+  display: grid;
+  justify-items: center;
+  font-family: var(--font-text);
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.2;
+  max-width: 150px;
+  text-align: center;
+}
+.quick-countdown-time {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ------------------------------------------------------------ today */
 .today-count {
   font-family: var(--font-display);
@@ -396,6 +425,19 @@ textarea {
 }
 .limit-row {
   margin-top: 14px;
+}
+.limit-row + .limit-row {
+  margin-top: 8px;
+}
+.stepper-value-wide {
+  min-width: 4.2ch;
+  white-space: nowrap;
+}
+.stepper-value small {
+  font-size: 14px;
+  color: var(--muted);
+  font-family: var(--font-text);
+  font-weight: 700;
 }
 .stepper {
   display: flex;
@@ -530,6 +572,10 @@ textarea {
   pointer-events: none;
   z-index: 2;
 }
+.chart-tip .tip-quick {
+  color: #b3261e; /* the tip is light: 6:1 here */
+  font-weight: 800;
+}
 .chart-tip strong {
   font-size: 15px;
 }
@@ -622,7 +668,63 @@ textarea {
   font-weight: 800;
   color: var(--muted);
 }
-.day-count.is-over {
+.day-count.is-over,
+.day-count .is-quick {
+  color: var(--alert-ink);
+}
+.quick-flag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--alert-ink);
+  white-space: nowrap;
+}
+.quick-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--quick);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--quick) 35%, transparent);
+  flex: none;
+}
+.piece-row.is-quick .piece-time {
+  color: var(--alert-ink);
+}
+.quick-note {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--alert-soft);
+  color: var(--alert-ink);
+  font-weight: 700;
+  font-size: 14px;
+}
+.quick-note .quick-dot {
+  margin-top: 5px;
+}
+.source-note {
+  font-size: 13px;
+  margin: 0;
+}
+.short-gap-label {
+  fill: var(--alert-ink);
+  font-family: var(--font-text);
+  font-size: 11px;
+  font-weight: 800;
+}
+.chart-caption {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+.chart-caption strong {
+  color: var(--alert-ink);
+}
+.figure-value.quick {
   color: var(--alert-ink);
 }
 .piece-list {

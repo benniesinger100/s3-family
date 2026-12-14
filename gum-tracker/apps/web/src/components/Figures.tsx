@@ -8,6 +8,8 @@ export function Figures({ summary, gaps }: { summary: Summary; gaps: DayGaps }) 
   const change = percentChange(summary.avg_7d, summary.avg_prev_7d);
   const changeText = change === null ? '–' : `${change > 0 ? '+' : change < 0 ? '−' : ''}${Math.abs(Math.round(change))}%`;
   const tone = change === null || Math.round(change) === 0 ? '' : change < 0 ? 'good' : 'bad';
+  const shortest = summary.shortest_gap_today_ms;
+  const shortestIsShort = shortest !== null && shortest < summary.quick_repeat_minutes * 60_000;
   return (
     <section className="card" aria-labelledby="fig-h">
       <h2 id="fig-h" className="card-title">
@@ -31,6 +33,16 @@ export function Figures({ summary, gaps }: { summary: Summary; gaps: DayGaps }) 
           <dt>Avg gap today</dt>
           <dd className="figure-value">{gaps.avg_gap_ms === null ? '–' : formatDuration(gaps.avg_gap_ms)}</dd>
           <dd className="figure-sub">{gaps.count < 2 ? 'needs 2 pieces' : 'between pieces'}</dd>
+        </div>
+        <div className="figure">
+          <dt>Short gaps today</dt>
+          <dd className={`figure-value ${summary.short_gaps_today > 0 ? 'quick' : ''}`}>{summary.short_gaps_today}</dd>
+          <dd className="figure-sub">under {summary.quick_repeat_minutes} min apart</dd>
+        </div>
+        <div className="figure">
+          <dt>Shortest gap today</dt>
+          <dd className={`figure-value ${shortestIsShort ? 'quick' : ''}`}>{shortest === null ? '–' : formatDuration(shortest)}</dd>
+          <dd className="figure-sub">{shortest === null ? 'needs 2 tapped pieces' : 'tapped pieces only'}</dd>
         </div>
         <div className="figure">
           <dt>Longest gap today</dt>

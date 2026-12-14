@@ -17,6 +17,7 @@ The dashboard is always dark, in the app icon's colours: deep navy, the gum's vi
 ## Contents
 
 - [How it fits together](#how-it-fits-together)
+- [Short gaps](#short-gaps)
 - [Repository layout](#repository-layout)
 - [Local development](#local-development)
 - [Deploy](#deploy)
@@ -56,7 +57,19 @@ Gum Tracker lives in `gum-tracker/` inside the S³ repository and shares S³'s S
   - **Secrets:** they're all prefixed `GUM_`.
   - **Migration history:** migrations are tracked in `gum.schema_migrations`, never in the shared migration table.
 - **All "day" logic uses America/Toronto.** Timestamps are stored as `timestamptz` and converted with the IANA zone, so days with a DST change (23 or 25 hours long) count correctly.
-- **Stats** (today's count, 7-day averages, gaps, busiest hour) live in one pure TypeScript module, `packages/stats`. The function and the dashboard use the same code, and its unit tests cover Toronto day boundaries, both DST changes, empty data and gaps.
+- **Stats** (today's count, 7-day averages, gaps, short gaps, busiest hour) live in one pure TypeScript module, `packages/stats`. The function and the dashboard use the same code, and its unit tests cover Toronto day boundaries, both DST changes, empty data, gaps, and short gaps across midnight, DST, backfills and edits.
+
+## Short gaps
+
+A **short gap** is when a piece starts less than **N minutes** after the previous piece, across midnight too. N is **Short gap under** on the dashboard, next to the daily limit (`gum.settings.quick_repeat_minutes`, 30 by default, 5–240 in steps of 5).
+
+- **Calculated, never stored.** Everything comes from the pieces' timestamps in `packages/stats`, so editing or deleting a piece recalculates every flag and count at once.
+- **Only tapped pieces count.** Each piece has a `source`: `tap` (the New piece button, or a plain `POST /log`), `backfill` (**Add past pieces**, or `/log` with a `chewed_at` more than 2 minutes from now or a `count` above 1) or `import` (CSV import). A gap where either piece is a backfill or import is ignored, because those are spaced a minute apart on purpose. Gaps are always between consecutive pieces, so a backfilled piece between two taps also breaks that pair. Pieces from before this feature were marked `backfill` if they were saved more than 15 minutes after their time, otherwise `tap`.
+- **New piece button:** while less than N minutes have passed since your last piece, it is red and shows "30-min mark in 18:24", counting down every second. It still logs: it's a warning, not a lock. At the mark it goes back to normal. The big timer above it always shows the time since your last piece.
+- **History:** a piece followed by another less than N minutes later gets a red dot and the gap, e.g. "next +12m"; the edit screen says so too. Day headers read "6 pieces · 2 short gaps". A gap belongs to the day of the later piece.
+- **Trends:** "Short gaps today", and "Shortest gap today" next to "Longest gap today" (tapped pieces only, including the gap from yesterday's last piece; "–" until there is one).
+- **14-day chart:** a small red number under each day with short gaps (also in **Show as table**).
+- **Widget and API:** see below. On the phone the countdown runs on its own; iOS redraws the widget shortly after the mark, so if it's late you may briefly see the countdown at 0:00 counting up.
 
 ## Repository layout
 
@@ -105,17 +118,17 @@ Checks:
 npm test             # stats, Edge Function handler + store, CSV tests, and a check that _shared/stats.ts is in sync
 npm run typecheck
 npm run build        # production build of the PWA into apps/web/dist
-npm run e2e          # sign-in screen in Chromium against a mocked Supabase (no project, no email)
+npm run e2e          # sign-in and short gaps in Chromium against a mocked Supabase (no project, no email)
 npm run widget:preview   # runs the Scriptable widget in Chromium: every size, light and dark, checked
 ```
 
-`npm run e2e` builds the dashboard into `apps/web/dist-e2e`, serves it, and drives the sign-in screen in a real browser. It needs Playwright with Chromium, installed locally or globally: `npm i -g playwright && npx playwright install chromium`.
+`npm run e2e` builds the dashboard into `apps/web/dist-e2e`, serves it, and drives it in a real browser at 390px: the sign-in screen, then short gaps with a frozen clock (the red button and its countdown to the second, flags, day headers, the chart, edits and deletes recalculating, the setting, and backfills not counting). `E2E_SHOTS=<dir> node apps/web/e2e/shortgaps.e2e.mjs` also saves screenshots. It needs Playwright with Chromium, installed locally or globally: `npm i -g playwright && npx playwright install chromium`.
 
 **Changing the app icon.** Edit `apps/web/scripts/draw-icon.mjs`, bump `V` in `apps/web/scripts/gen-icons.mjs`, and run `npm run icons -w @gum/web` (needs Playwright with Chromium). It redraws `icons-src/gum-stick.svg` and the in-app mark `src/assets/gum-mark.svg`, and writes the favicon, the 180px Apple touch icon, the 192 and 512 PWA icons, and a maskable 512 whose artwork it shrinks into the 40% safe-zone circle. Then point `index.html` and the manifest in `vite.config.ts` at the new file names and delete the old ones.
 
 If you edit `packages/stats/src/stats.ts`, run `npm run sync:stats`. `npm test` fails if the function's copy is out of date.
 
-**Widget previews.** `npm run widget:preview` runs `widgets/gum-widget.js` against a mock of Scriptable's API (`widgets/preview/scriptable-mock.js`) in Chromium, using sample data. It renders the small, medium and large widgets in light and dark mode into `widgets/preview/out/`, plus an over-the-limit version, the offline **Stale** version (from the widget's own cache, with the network down) and the fallback for an older function without `GET /widget`. It checks each one: no script errors, one request, nothing outside the widget's padding, no clipped text, and the tap target. Add `-- --sheet docs/widget-preview.png` to redraw the README image. To try it against the deployed function, run it with your token; the token stays in Node and never enters the page:
+**Widget previews.** `npm run widget:preview` runs `widgets/gum-widget.js` against a mock of Scriptable's API (`widgets/preview/scriptable-mock.js`) in Chromium, using sample data. It renders the small, medium and large widgets in light and dark mode into `widgets/preview/out/`, plus an over-the-limit version, the red short-gap countdown, the offline **Stale** version (from the widget's own cache, with the network down) and the fallback for an older function without `GET /widget`. It checks each one: no script errors, one request, nothing outside the widget's padding, no clipped or overlapping text, and the tap target. Add `-- --sheet docs/widget-preview.png` to redraw the README image. To try it against the deployed function, run it with your token; the token stays in Node and never enters the page:
 
 ```bash
 GUM_API_URL=https://<ref>.supabase.co/functions/v1/gum GUM_API_TOKEN_FILE=<file with the token> \
@@ -262,10 +275,11 @@ If the app says the link was already used or has expired, tap **Send again** and
 
 What it shows:
 - **Small widget:** today's count against your limit ("3 / 8") with a progress bar, and a timer since your last piece that ticks every second without a refresh. It turns coral when you're over your limit.
-- **Medium widget:** adds your 7-day daily average and the change against the 7 days before.
-- **Large widget:** a small version of the dashboard. At the top, today's count and bar, and the time since your last piece ("1 hr, 5 min"), which counts up live. Then the last 14 days as bars, with a dashed line at your limit, today in solid blue and days over the limit in coral. Below that, the time-of-day strip for the last 30 days (darker means more pieces at that hour), and your 4 most recent pieces with their time and note.
+- **Short gaps:** until N minutes (your [short gap](#short-gaps) time) have passed since your last piece, the timer is replaced by a red countdown, "30-min mark in 9:29". After the mark it's the normal timer again.
+- **Medium widget:** adds your 7-day daily average, the change against the 7 days before, and today's short gaps.
+- **Large widget:** a small version of the dashboard. At the top, today's count and bar with today's short gaps, and the time since your last piece ("1 hr, 5 min"), which counts up live (or the red countdown). Then the last 14 days as bars, with a dashed line at your limit, today in solid blue and days over the limit in coral, and each day's short gaps as a small red number under its letter. Below that, the time-of-day strip for the last 30 days (darker means more pieces at that hour), and your 3 most recent pieces with their time and note.
 - **Colours:** the dashboard's navy, blue and coral in dark mode, and a light version in light mode. It follows the phone's appearance.
-- **Refresh and offline:** it refreshes about every 15 minutes, and just after midnight Toronto time. If it can't reach the API, it shows the last good data with a **Stale** mark.
+- **Refresh and offline:** it refreshes about every 15 minutes, just after midnight Toronto time, and just after the N-minute mark. If it can't reach the API, it shows the last good data with a **Stale** mark.
 
 ### 4. Shortcuts
 
@@ -354,6 +368,11 @@ The summary:
   "last_chewed_at": "2026-12-10T14:52:10.000Z",
   "avg_7d": 6.86,
   "avg_prev_7d": 6.71,
+  "quick_repeat_minutes": 30,
+  "short_gaps_today": 1,
+  "shortest_gap_today_ms": 720000,
+  "short_gaps_14d": [{ "date": "2026-11-27", "count": 0 }, "… 14 days, oldest first, ending today"],
+  "quick_repeat_until": "2026-12-10T15:22:10.000Z",
   "message": "3 today (5 left). Last piece 42 min ago."
 }
 ```
@@ -371,6 +390,8 @@ The summary:
 
 - `days` has one entry per Toronto calendar day, zero-filled. `hours` counts pieces by Toronto hour of day (0 = midnight) over the last `hours_days` days. `recent` is your 5 most recent pieces, newest first, with the time and day already formatted for Toronto.
 - `today_count` counts the current Toronto calendar day.
+- Short gaps ([rules](#short-gaps)): `quick_repeat_minutes` is N; `short_gaps_today` counts short gaps whose later piece is today; `shortest_gap_today_ms` is the shortest gap between tapped pieces ending today (`null` without one); `short_gaps_14d` is the count per day for the same 14 days as `days`; `quick_repeat_until` is when the N-minute mark after your last piece is reached, while it is still ahead (`null` once passed, with no pieces, or when the last piece was backfilled).
+- A plain `POST /log` is a tap. With a `chewed_at` more than 2 minutes from now, or a `count` above 1, the pieces are saved as backfill and don't take part in short gaps.
 - `avg_7d` is the mean pieces per day over the 7 full days before today; `avg_prev_7d` is the 7 days before that. Days before your first-ever piece are left out, and days with no pieces after that count as zero. Both are `null` with no history.
 - `count` pieces are logged one minute apart, ending at `chewed_at` (default: now).
 - `chewed_at` more than one minute in the future is rejected. A time without a UTC offset is read as Toronto time.
@@ -416,10 +437,10 @@ curl -s -X POST "$FUNCTION_URL/log" -H "Authorization: Bearer $GUM_API_TOKEN" \
 
 ## Security notes
 
-- **Small, revocable token.** The phone holds only your API token. It can log, undo the last 10 minutes, read the summary, and read the widget's view (daily counts for 14 days, a 30-day time-of-day count and your 5 most recent pieces with their notes), all for your user only. It cannot read the rest of your history, change your settings or touch any other account. Rotating it cuts off the old one immediately.
+- **Small, revocable token.** The phone holds only your API token. It can log, undo the last 10 minutes, read the summary, and read the widget's view (daily counts and short-gap counts for 14 days, a 30-day time-of-day count and your 5 most recent pieces with their notes), all for your user only. It cannot read the rest of your history, change your settings or touch any other account. Rotating it cuts off the old one immediately.
 - **Server-side check.** The Edge Function compares the token in constant time (SHA-256 of both sides, then an XOR loop), uses the service role internally, and scopes every query to `GUM_OWNER_USER_ID`.
 - **Row Level Security.** It is on for every table, with policies limited to `auth.uid() = user_id` for signed-in users. The public (anon) role has no grants at all, and the internal rate-limit table is reachable only by the service role. `scripts/rls-check.sh` proves the anon key can read nothing.
-- **Database checks** back up the API's: notes of at most 140 characters, a daily limit of 1–40, and no times more than 5 minutes in the future.
+- **Database checks** back up the API's: notes of at most 140 characters, a daily limit of 1–40, a short-gap time of 5–240 minutes, a `source` of `tap`, `backfill` or `import`, and no times more than 5 minutes in the future.
 - **Web security.** CORS allows only the dashboard origin. The dashboard is served with a strict Content-Security-Policy (no inline scripts, connections only to Supabase), `frame-ancestors 'none'`, `nosniff` and a strict referrer policy (`apps/web/vercel.json`).
 - **Pasted sign-in links are never opened.** The app only reads the token out of the link and verifies it with Supabase (`verifyOtp` with `token_hash`). A link for another Supabase project is refused.
 - **No secrets in git.** `.env*` (except the examples), `supabase/functions/.env` and `.vercel/` are ignored. The token is printed once and never stored in the repo.

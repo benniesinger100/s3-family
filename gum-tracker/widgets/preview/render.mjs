@@ -77,7 +77,8 @@ function sampleWidget(now, variant) {
     count,
   }));
   const hours = [0, 0, 0, 0, 0, 0, 1, 3, 6, 9, 14, 11, 8, 12, 15, 13, 10, 9, 7, 8, 6, 4, 2, 1];
-  const ago = [52, 140, 255, 410, 1150].map((min) => new Date(now.getTime() - min * 60000));
+  const ago = [variant === 'quick' ? 20.5 : 52, 140, 255, 410, 1150].map((min) => new Date(now.getTime() - min * 60000));
+  const gaps = [1, 0, 2, 0, 0, 1, 0, 0, 3, 0, 1, 2, 0, variant === 'quick' ? 2 : 1];
   const notes = ['after lunch', null, 'meeting', 'driving', 'after dinner'];
   const recent = ago.map((t, i) => {
     const k = dateKey(t);
@@ -102,11 +103,19 @@ function sampleWidget(now, variant) {
     hours,
     hours_days: 30,
     recent,
+    quick_repeat_minutes: 30,
+    short_gaps_today: gaps[13],
+    shortest_gap_today_ms: 12 * 60000,
+    short_gaps_14d: days.map((d, i) => ({ date: d.date, count: gaps[i] })),
+    quick_repeat_until: variant === 'quick' ? new Date(ago[0].getTime() + 30 * 60000).toISOString() : null,
     message: `${todayCount} today.`,
   };
 }
 
-const SUMMARY_FIELDS = ['date', 'today_count', 'daily_limit', 'remaining', 'over_limit', 'last_chewed_at', 'avg_7d', 'avg_prev_7d', 'message'];
+const SUMMARY_FIELDS = [
+  'date', 'today_count', 'daily_limit', 'remaining', 'over_limit', 'last_chewed_at', 'avg_7d', 'avg_prev_7d', 'message',
+  'quick_repeat_minutes', 'short_gaps_today', 'shortest_gap_today_ms', 'short_gaps_14d', 'quick_repeat_until',
+];
 
 /**
  * The page's network. `mode`: 'ok' answers normally, 'offline' fails every request, 'no-widget'
@@ -192,6 +201,18 @@ async function renderOne(context, { family, appearance, mode, files, fetcher }) 
         return b.width && b.height && (b.left < r.left - 0.5 || b.top < r.top - 0.5 || b.right > r.right + 0.5 || b.bottom > r.bottom + 0.5);
       });
       const cut = [...el.querySelectorAll('.w-text')].filter((t) => t.scrollWidth > t.clientWidth + 0.5).map((t) => t.textContent);
+      // Text that collides with other text (fixed-size stacks can let content spill over a neighbour).
+      const texts = [...el.querySelectorAll('.w-text, .w-date')].filter((t) => t.textContent.trim());
+      const overlaps = [];
+      for (let i = 0; i < texts.length; i++) {
+        for (let j = i + 1; j < texts.length; j++) {
+          const a = texts[i].getBoundingClientRect();
+          const b = texts[j].getBoundingClientRect();
+          const x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (x > 1 && y > 1) overlaps.push(`"${texts[i].textContent.trim().slice(0, 20)}" / "${texts[j].textContent.trim().slice(0, 20)}"`);
+        }
+      }
       return {
         ...info,
         text: el.innerText.replace(/\s+/g, ' ').trim(),
@@ -202,6 +223,7 @@ async function renderOne(context, { family, appearance, mode, files, fetcher }) 
           return `${n.className || n.tagName.toLowerCase()} "${(n.textContent || '').slice(0, 20)}" by ${by}pt`;
         }),
         cut,
+        overlaps,
         files: window.__files,
         warnings: window.__warnings,
       };
@@ -235,29 +257,50 @@ const shots = {};
 try {
   for (const appearance of APPEARANCES) {
     const context = await browser.newContext({ deviceScaleFactor: 2, timezoneId: TZ, colorScheme: appearance });
-    const variants = LIVE ? ['live'] : ['normal', 'over'];
+    const variants = LIVE ? ['live'] : ['normal', 'over', 'quick'];
     for (const variant of variants) {
       for (const family of FAMILIES) {
         const log = [];
         const fetcher = makeFetcher({ live: LIVE, token, variant, log });
         const fresh = await renderOne(context, { family, appearance, mode: 'ok', files: {}, fetcher });
-        const name = `${family}-${appearance}${variant === 'over' ? '-over' : ''}`;
+        const name = `${family}-${appearance}${variant === 'over' || variant === 'quick' ? `-${variant}` : ''}`;
         fs.writeFileSync(path.join(OUT, `${name}.png`), fresh.shot);
         shots[name] = fresh.shot;
         check(`${name}: no script errors`, () => assert.deepEqual(fresh.errors, [], fresh.errors.join('; ')));
         check(`${name}: calls GET /widget once`, () => assert.deepEqual(log, ['GET /widget']));
         check(`${name}: fits the widget`, () => assert.deepEqual(fresh.outside, [], fresh.outside.join('; ')));
         check(`${name}: no truncated text`, () => assert.deepEqual(fresh.cut, [], fresh.cut.join('; ')));
+        check(`${name}: no overlapping text`, () => assert.deepEqual(fresh.overlaps, [], fresh.overlaps.join('; ')));
         check(`${name}: opens the dashboard`, () => assert.equal(fresh.url, DASHBOARD));
         check(`${name}: shows today's count`, () => assert.match(fresh.text, /\d+ \/ \d+/));
         check(`${name}: no "Stale" mark`, () => assert.doesNotMatch(fresh.text, /Stale|Offline/));
         if (family === 'large') {
           check(`${name}: chart image and sections`, () => {
             assert.equal(fresh.images, 1);
-            for (const s of ['Last 14 days', 'Time of day', 'Recent', 'since last piece']) assert.ok(fresh.text.includes(s), s);
+            const timer = variant === 'quick' ? '30-min mark in' : 'since last piece';
+            for (const s of ['Last 14 days', 'Time of day', 'Recent', timer]) assert.ok(fresh.text.includes(s), s);
           });
         }
-        if (variant === 'over') continue;
+        if (variant === 'quick') {
+          check(`${name}: red countdown to the 30-min mark`, () => {
+            assert.match(fresh.text, /30-min mark in/);
+            assert.match(fresh.text, /\b9:[23]\d\b/);
+            assert.doesNotMatch(fresh.text, /since last piece/);
+          });
+          check(`${name}: refreshes right after the mark`, () => {
+            const mins = (Date.parse(fresh.refreshAfter) - Date.now()) / 60000;
+            assert.ok(mins > 9.4 && mins < 9.6, `refreshAfterDate in ${mins.toFixed(1)} min`);
+          });
+        } else if (variant === 'normal' && LIVE === false) {
+          check(`${name}: normal timer, no countdown`, () => {
+            assert.match(fresh.text, /since last piece/);
+            assert.doesNotMatch(fresh.text, /min mark in/);
+          });
+        }
+        if (family !== 'small' && !LIVE) {
+          check(`${name}: shows today's short gaps`, () => assert.match(fresh.text, /\d short gaps? today/));
+        }
+        if (variant === 'over' || variant === 'quick') continue;
 
         // Offline: the widget's own cache from the run above, marked stale.
         const cache = Object.keys(fresh.files).find((p) => p.endsWith('gum-widget-cache.json'));
@@ -307,8 +350,8 @@ async function contactSheet(file) {
   const img = (name) => `<img src="data:image/png;base64,${shots[name].toString('base64')}">`;
   const col = (a, title) => `
     <div class="col ${a}"><div class="label">${title}</div>
-      <div class="row">${img(`small-${a}`)}${img(a === 'light' && shots['small-light-over'] ? 'small-light-over' : `small-${a}-stale`)}</div>
-      ${img(`medium-${a}`)}
+      <div class="row">${img(`small-${a}`)}${img(shots[`small-${a}-quick`] ? `small-${a}-quick` : `small-${a}-stale`)}</div>
+      ${img(shots[`medium-${a}-quick`] ? `medium-${a}-quick` : `medium-${a}`)}
       ${img(`large-${a}`)}
     </div>`;
   const html = `<!doctype html><html><head><style>

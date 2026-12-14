@@ -118,6 +118,11 @@ describe('computeSummary', () => {
       last_chewed_at: null,
       avg_7d: null,
       avg_prev_7d: null,
+      quick_repeat_minutes: 30,
+      short_gaps_today: 0,
+      shortest_gap_today_ms: null,
+      short_gaps_14d: Array.from({ length: 14 }, (_, i) => ({ date: addDays('2026-12-10', i - 13), count: 0 })),
+      quick_repeat_until: null,
     });
   });
 

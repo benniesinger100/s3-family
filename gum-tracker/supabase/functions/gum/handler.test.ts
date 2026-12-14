@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createHandler, routeOf, timingSafeEqualStr, type GumStore, type PieceRow } from './handler.ts';
+import { createHandler, logSource, routeOf, timingSafeEqualStr, type GumStore, type PieceRow } from './handler.ts';
 
 const TOKEN = 'gum_' + 'a'.repeat(60);
 const OWNER = '11111111-2222-4333-8444-555555555555';
@@ -9,19 +9,24 @@ const BASE = 'http://localhost/functions/v1/gum';
 interface Row extends PieceRow {
   user_id: string;
   created_at: number;
+  source?: 'tap' | 'backfill' | 'import';
 }
 
 function memoryStore(clock: { now: number }) {
   const rows: Row[] = [];
   let seq = 0;
   let limit: number | null = null;
+  let quick: number | null = null;
   const rate = { allowed: true, retry: 17, throws: false, calls: 0 };
   const store: GumStore = {
-    async getDailyLimit() {
-      return limit;
+    async getSettings() {
+      return limit === null && quick === null ? null : { daily_limit: limit, quick_repeat_minutes: quick };
     },
-    async listChewedAtSince(userId, since) {
-      return rows.filter((r) => r.user_id === userId && r.chewed_at >= since).map((r) => r.chewed_at);
+    async listPiecesSince(userId, since) {
+      return rows
+        .filter((r) => r.user_id === userId && r.chewed_at >= since)
+        .sort((a, b) => a.chewed_at.localeCompare(b.chewed_at))
+        .map((r) => ({ chewed_at: r.chewed_at, source: r.source ?? null }));
     },
     async firstChewedAt(userId) {
       return rows.filter((r) => r.user_id === userId).map((r) => r.chewed_at).sort()[0] ?? null;
@@ -57,7 +62,7 @@ function memoryStore(clock: { now: number }) {
       return { allowed: rate.allowed, retryAfterSeconds: rate.retry };
     },
   };
-  return { store, rows, rate, setLimit: (n: number | null) => (limit = n) };
+  return { store, rows, rate, setLimit: (n: number | null) => (limit = n), setQuick: (n: number | null) => (quick = n) };
 }
 
 function setup(overrides: Partial<Parameters<typeof createHandler>[0]> = {}) {
@@ -257,6 +262,52 @@ describe('GET /widget', () => {
     const post = await call('POST', '/widget');
     expect(post.status).toBe(405);
     expect(post.res.headers.get('allow')).toBe('GET, OPTIONS');
+  });
+});
+
+describe('short gaps', () => {
+  const min = 60_000;
+  it('marks plain /log calls as taps and back-dated or batched ones as backfill', async () => {
+    const { call, mem, clock } = setup();
+    await call('POST', '/log', {});
+    await call('POST', '/log', { chewed_at: new Date(clock.now - 3 * 60 * min).toISOString() });
+    await call('POST', '/log', { count: 3 });
+    await call('POST', '/log', { chewed_at: new Date(clock.now - 30_000).toISOString() });
+    expect(mem.rows.map((r) => r.source)).toEqual(['tap', 'backfill', 'backfill', 'backfill', 'backfill', 'tap']);
+    expect(logSource(clock.now, 1, clock.now)).toBe('tap');
+    expect(logSource(clock.now - 3 * min, 1, clock.now)).toBe('backfill');
+    expect(logSource(clock.now, 2, clock.now)).toBe('backfill');
+  });
+
+  it('/summary and /widget report N, short gaps today, the shortest gap, the 14-day series and the countdown mark', async () => {
+    const { call, mem, clock } = setup();
+    mem.setQuick(20);
+    const at = (m: number) => new Date(clock.now - m * min).toISOString();
+    // Taps 50, 35 and 10 minutes ago (gaps 15 and 25 min) and a backfill batch at 2-3 min ago.
+    mem.rows.push(
+      { id: 'a', user_id: OWNER, chewed_at: at(50), note: null, created_at: 0, source: 'tap' },
+      { id: 'b', user_id: OWNER, chewed_at: at(35), note: null, created_at: 0, source: 'tap' },
+      { id: 'c', user_id: OWNER, chewed_at: at(10), note: null, created_at: 0, source: 'tap' },
+    );
+    for (const path of ['/summary', '/widget']) {
+      const r = await call('GET', path);
+      expect(r.status).toBe(200);
+      expect(r.body).toMatchObject({ quick_repeat_minutes: 20, short_gaps_today: 1, shortest_gap_today_ms: 15 * min });
+      expect(r.body.quick_repeat_until).toBe(new Date(clock.now + 10 * min).toISOString());
+      expect(r.body.short_gaps_14d).toHaveLength(14);
+      expect(r.body.short_gaps_14d[13]).toEqual({ date: '2026-12-10', count: 1 });
+    }
+    // A backfill piece after the last tap: its gaps are ignored and the countdown stops.
+    mem.rows.push({ id: 'd', user_id: OWNER, chewed_at: at(5), note: null, created_at: 0, source: 'backfill' });
+    const r = await call('GET', '/summary');
+    expect(r.body.short_gaps_today).toBe(1);
+    expect(r.body.quick_repeat_until).toBeNull();
+  });
+
+  it('defaults N to 30 with no settings row', async () => {
+    const { call } = setup();
+    const r = await call('GET', '/summary');
+    expect(r.body).toMatchObject({ quick_repeat_minutes: 30, short_gaps_today: 0, shortest_gap_today_ms: null, quick_repeat_until: null });
   });
 });
 

@@ -5,6 +5,7 @@
 // All tables live in the "gum" schema, selected per request with PostgREST's
 // Accept-Profile (reads) / Content-Profile (writes and RPC) headers.
 
+import type { PieceSource } from '../_shared/stats.ts';
 import type { GumStore, PieceRow } from './handler.ts';
 
 const PAGE = 1000; // PostgREST's default max_rows
@@ -54,26 +55,26 @@ export function createRestStore(supabaseUrl: string, secretKey: string, fetchImp
   };
 
   return {
-    async getDailyLimit(userId) {
-      const rows = await rest<{ daily_limit: number }[]>('GET', 'settings', {
-        select: 'daily_limit',
+    async getSettings(userId) {
+      const rows = await rest<{ daily_limit: number; quick_repeat_minutes: number }[]>('GET', 'settings', {
+        select: 'daily_limit,quick_repeat_minutes',
         user_id: `eq.${userId}`,
       });
-      return rows[0]?.daily_limit ?? null;
+      return rows[0] ?? null;
     },
 
-    async listChewedAtSince(userId, sinceIso) {
-      const out: string[] = [];
+    async listPiecesSince(userId, sinceIso) {
+      const out: { chewed_at: string; source: PieceSource | null }[] = [];
       for (let offset = 0; ; offset += PAGE) {
-        const rows = await rest<{ chewed_at: string }[]>('GET', 'pieces', {
-          select: 'chewed_at',
+        const rows = await rest<{ chewed_at: string; source: PieceSource | null }[]>('GET', 'pieces', {
+          select: 'chewed_at,source',
           user_id: `eq.${userId}`,
           chewed_at: `gte.${sinceIso}`,
           order: 'chewed_at.asc,id.asc',
           limit: PAGE,
           offset,
         });
-        for (const r of rows) out.push(r.chewed_at);
+        out.push(...rows);
         if (rows.length < PAGE) return out;
       }
     },

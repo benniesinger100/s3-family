@@ -25,6 +25,10 @@ export const NOTE_MAX = 140;
 export const LIMIT_MIN = 1;
 export const LIMIT_MAX = 40;
 export const DEFAULT_DAILY_LIMIT = 8;
+/** A piece starting less than this many minutes after the previous one is a "short gap". */
+export const DEFAULT_QUICK_REPEAT_MINUTES = 30;
+export const QUICK_REPEAT_MIN = 5;
+export const QUICK_REPEAT_MAX = 240;
 /** How far back POST /undo looks (by when the piece was logged). */
 export const UNDO_WINDOW_MS = 10 * MINUTE_MS;
 
@@ -34,6 +38,18 @@ export type Instant = string | number | Date;
 
 export interface PieceLike {
   chewed_at: Instant;
+}
+
+/**
+ * How a piece was added. Only 'tap' pieces take part in short-gap stats: 'backfill'
+ * (Add past pieces) and 'import' (CSV) pieces are spaced a minute apart on purpose.
+ * A piece without a source counts as a tap.
+ */
+export type PieceSource = 'tap' | 'backfill' | 'import';
+export const PIECE_SOURCES: readonly PieceSource[] = ['tap', 'backfill', 'import'];
+
+export interface SourcedPiece extends PieceLike {
+  source?: PieceSource | string | null;
 }
 
 export interface Summary {
@@ -50,6 +66,20 @@ export interface Summary {
   avg_7d: number | null;
   /** Same, for the 7 days before that. */
   avg_prev_7d: number | null;
+  /** N: a piece starting less than N minutes after the previous one is a short gap. */
+  quick_repeat_minutes: number;
+  /** Short gaps whose later piece is today (the gap from yesterday's last piece counts). */
+  short_gaps_today: number;
+  /** Shortest qualifying gap ending today, in ms (null with no qualifying gap). */
+  shortest_gap_today_ms: number | null;
+  /** Short gaps per day for the last 14 days, oldest first, ending with today. */
+  short_gaps_14d: DayCount[];
+  /**
+   * When the N-minute mark after the last piece is reached, while it is still ahead
+   * (ISO). Null when there are no pieces, the mark has passed, or the last piece was
+   * backfilled/imported (a tap after it would not be a short gap).
+   */
+  quick_repeat_until: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -326,9 +356,10 @@ export const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export interface SummaryInput {
   /** Pieces covering at least the last 15 Toronto days (older ones are ignored). */
-  pieces: readonly PieceLike[];
+  pieces: readonly SourcedPiece[];
   now: Instant;
   dailyLimit?: number | null;
+  quickRepeatMinutes?: number | null;
   /** Earliest piece ever (may be older than `pieces`); defaults to min(pieces). */
   firstChewedAt?: Instant | null;
   /** Latest piece ever; defaults to max(pieces). */
@@ -349,6 +380,9 @@ export function computeSummary(input: SummaryInput): Summary {
 
   const avg7 = averagePerDay(input.pieces, addDays(today, -7), addDays(today, -1), firstKey, tz);
   const avgPrev = averagePerDay(input.pieces, addDays(today, -14), addDays(today, -8), firstKey, tz);
+  const quick = clampQuickRepeat(input.quickRepeatMinutes ?? DEFAULT_QUICK_REPEAT_MINUTES);
+  const gaps = shortGaps(input.pieces, quick, tz);
+  const until = quickRepeatUntil(input.pieces, input.now, quick);
 
   return {
     date: today,
@@ -359,6 +393,11 @@ export function computeSummary(input: SummaryInput): Summary {
     last_chewed_at: lastMs !== null && Number.isFinite(lastMs) ? toIso(lastMs) : null,
     avg_7d: avg7 === null ? null : round2(avg7),
     avg_prev_7d: avgPrev === null ? null : round2(avgPrev),
+    quick_repeat_minutes: quick,
+    short_gaps_today: gaps.byDay.get(today) ?? 0,
+    shortest_gap_today_ms: gaps.shortestByDay.get(today) ?? null,
+    short_gaps_14d: shortGapSeries(gaps, today, SHORT_GAP_DAYS),
+    quick_repeat_until: until === null ? null : toIso(until),
   };
 }
 
@@ -445,6 +484,137 @@ export function groupByDay<T extends PieceLike>(
     else groups.push({ date: k, items: [p] });
   }
   return groups;
+}
+
+// ---------------------------------------------------------------------------
+// Short gaps ("quick repeats")
+//
+// A short gap is when a piece starts less than N minutes after the previous piece,
+// across midnight too. Gaps are always between chronologically consecutive pieces;
+// a gap where either piece was backfilled or imported is ignored (neither short nor
+// counted for "shortest gap"). Each gap belongs to the Toronto day of its later piece.
+// Nothing is stored: everything is recomputed from chewed_at, so edits and deletes
+// simply change the answer.
+// ---------------------------------------------------------------------------
+
+/** Days of short-gap counts returned by /summary and /widget. */
+export const SHORT_GAP_DAYS = 14;
+
+export function clampQuickRepeat(n: number): number {
+  if (!Number.isFinite(n)) return DEFAULT_QUICK_REPEAT_MINUTES;
+  return Math.min(QUICK_REPEAT_MAX, Math.max(QUICK_REPEAT_MIN, Math.round(n)));
+}
+
+/** True for pieces that take part in short-gap stats (taps, including legacy rows with no source). */
+export function isTap(p: SourcedPiece): boolean {
+  return p.source === undefined || p.source === null || p.source === 'tap';
+}
+
+export interface Gap<T> {
+  /** The earlier piece. */
+  from: T;
+  /** The later piece. */
+  to: T;
+  ms: number;
+  /** Toronto day of the later piece. */
+  day: DateKey;
+  short: boolean;
+}
+
+export interface ShortGapAnalysis<T> {
+  quickRepeatMinutes: number;
+  /** Qualifying gaps (both pieces are taps), oldest first. */
+  gaps: Gap<T>[];
+  /** For each piece followed by a short gap: that gap. */
+  next: Map<T, Gap<T>>;
+  /** Short gaps per day (of the later piece). */
+  byDay: Map<DateKey, number>;
+  /** Shortest qualifying gap per day (of the later piece), in ms. */
+  shortestByDay: Map<DateKey, number>;
+}
+
+/**
+ * Every gap between consecutive pieces, with the short ones flagged. Pieces with an
+ * invalid chewed_at are skipped; ties keep their input order.
+ */
+export function shortGaps<T extends SourcedPiece>(
+  pieces: readonly T[],
+  quickRepeatMinutes: number = DEFAULT_QUICK_REPEAT_MINUTES,
+  tz: string = TIME_ZONE,
+): ShortGapAnalysis<T> {
+  const quick = clampQuickRepeat(quickRepeatMinutes);
+  const limitMs = quick * MINUTE_MS;
+  const sorted = pieces
+    .map((p, i) => ({ p, i, ms: toMs(p.chewed_at) }))
+    .filter((x) => Number.isFinite(x.ms))
+    .sort((a, b) => a.ms - b.ms || a.i - b.i);
+  const out: ShortGapAnalysis<T> = { quickRepeatMinutes: quick, gaps: [], next: new Map(), byDay: new Map(), shortestByDay: new Map() };
+  for (let k = 1; k < sorted.length; k++) {
+    const a = sorted[k - 1];
+    const b = sorted[k];
+    if (!isTap(a.p) || !isTap(b.p)) continue;
+    const ms = b.ms - a.ms;
+    const day = dateKey(b.ms, tz);
+    const gap: Gap<T> = { from: a.p, to: b.p, ms, day, short: ms < limitMs };
+    out.gaps.push(gap);
+    const best = out.shortestByDay.get(day);
+    if (best === undefined || ms < best) out.shortestByDay.set(day, ms);
+    if (gap.short) {
+      out.next.set(a.p, gap);
+      out.byDay.set(day, (out.byDay.get(day) ?? 0) + 1);
+    }
+  }
+  return out;
+}
+
+/** Short gaps per day for `days` days ending at `endKey`, oldest first (zero-filled). */
+export function shortGapSeries(analysis: Pick<ShortGapAnalysis<unknown>, 'byDay'>, endKey: DateKey, days: number): DayCount[] {
+  const out: DayCount[] = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const date = addDays(endKey, -i);
+    out.push({ date, count: analysis.byDay.get(date) ?? 0 });
+  }
+  return out;
+}
+
+/**
+ * The N-minute mark after the latest piece (epoch ms) while it is still ahead of `now`,
+ * else null. Null too when the latest piece was backfilled or imported, because a tap
+ * after it would not make a short gap.
+ */
+export function quickRepeatUntil(
+  pieces: readonly SourcedPiece[],
+  now: Instant,
+  quickRepeatMinutes: number = DEFAULT_QUICK_REPEAT_MINUTES,
+): number | null {
+  let latest: SourcedPiece | null = null;
+  let latestMs = -Infinity;
+  for (const p of pieces) {
+    const ms = toMs(p.chewed_at);
+    if (Number.isFinite(ms) && ms >= latestMs) {
+      latest = p;
+      latestMs = ms;
+    }
+  }
+  if (!latest || !isTap(latest)) return null;
+  const mark = latestMs + clampQuickRepeat(quickRepeatMinutes) * MINUTE_MS;
+  return mark > toMs(now) ? mark : null;
+}
+
+/** "18:24" (mm:ss) for a countdown; minutes keep counting past 59 ("75:00"). */
+export function formatCountdown(ms: number): string {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
+}
+
+/** "+12m", "+45s", "+1h 05m": the gap to the next piece, for history rows. */
+export function formatGap(ms: number): string {
+  return `+${formatDuration(ms)}`;
+}
+
+/** "1 short gap" / "2 short gaps". */
+export function shortGapsPhrase(n: number): string {
+  return `${n} short gap${n === 1 ? '' : 's'}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -636,7 +806,7 @@ export interface WidgetData extends Summary {
 
 export interface WidgetInput extends SummaryInput {
   /** Pieces covering at least the last 30 Toronto days (older ones are ignored). */
-  pieces: readonly PieceLike[];
+  pieces: readonly SourcedPiece[];
   /** The most recent pieces with their notes, newest first. */
   recent: readonly { chewed_at: Instant; note: string | null }[];
 }

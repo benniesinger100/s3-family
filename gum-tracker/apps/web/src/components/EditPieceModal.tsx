@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { MAX_FUTURE_MS, NOTE_MAX, normaliseNote } from '@gum/stats';
+import { MAX_FUTURE_MS, NOTE_MAX, formatClock, formatDuration, normaliseNote, type Gap } from '@gum/stats';
 import { fromLocalInput, toLocalInput, errorMessage } from '../lib/time';
 import type { Piece } from '../lib/types';
 import { Modal } from './Modal';
@@ -7,12 +7,15 @@ import { Modal } from './Modal';
 interface Props {
   piece: Piece | null;
   focusNote?: boolean;
+  /** The short gap that follows this piece, if any. */
+  quickNext?: Gap<Piece> | null;
+  quickMinutes: number;
   onClose: () => void;
   onSave: (id: string, patch: { chewed_at: string; note: string | null }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }
 
-export function EditPieceModal({ piece, focusNote, onClose, onSave, onDelete }: Props) {
+export function EditPieceModal({ piece, focusNote, quickNext, quickMinutes, onClose, onSave, onDelete }: Props) {
   const [when, setWhen] = useState('');
   const [note, setNote] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -79,6 +82,20 @@ export function EditPieceModal({ piece, focusNote, onClose, onSave, onDelete }: 
         </div>
       ) : (
         <form className="stack" onSubmit={save}>
+          {quickNext && (
+            <p className="quick-note" role="note">
+              <span className="quick-dot" aria-hidden="true" />
+              <span>
+                Short gap: the next piece ({formatClock(quickNext.to.chewed_at)}) started {formatDuration(quickNext.ms)} after this one, under
+                your {quickMinutes}-min mark.
+              </span>
+            </p>
+          )}
+          {piece && piece.source && piece.source !== 'tap' && (
+            <p className="source-note muted">
+              {piece.source === 'import' ? 'Imported from a CSV file' : 'Added with Add past pieces'}, so it isn't counted for short gaps.
+            </p>
+          )}
           <label className="field">
             <span className="field-label">When (Toronto time)</span>
             <input type="datetime-local" required value={when} max={toLocalInput(Date.now())} onChange={(e) => setWhen(e.target.value)} />

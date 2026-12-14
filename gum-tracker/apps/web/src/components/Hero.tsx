@@ -1,3 +1,4 @@
+import { formatCountdown } from '@gum/stats';
 import { useNow } from '../lib/useNow';
 import { formatElapsed } from '../lib/time';
 import { GumMark } from './Icons';
@@ -49,17 +50,52 @@ interface HeroProps {
   lastMs: number | null;
   over: boolean;
   loading: boolean;
+  /** The N-minute mark after the last piece (epoch ms), or null when it doesn't apply. */
+  quickUntil: number | null;
+  /** N, for the "30-min mark" wording. */
+  quickMinutes: number;
   onLog: () => void;
 }
 
-export function Hero({ lastMs, over, loading, onLog }: HeroProps) {
+/**
+ * The big button. Until N minutes have passed since the last piece it turns red and
+ * shows "30-min mark in 18:24", ticking every second; it still logs (a warning, not a
+ * lock). The words say it too, so the meaning never rests on the colour alone.
+ */
+function NewPieceButton({ over, quickUntil, quickMinutes, onLog }: Pick<HeroProps, 'over' | 'quickUntil' | 'quickMinutes' | 'onLog'>) {
+  const tick = useNow(1000);
+  // The tick can be up to a second old when a new piece arrives: read the clock now, so the
+  // countdown starts at 30:00 and never shows more than N minutes.
+  const now = Math.max(tick, Date.now());
+  const remaining = quickUntil === null ? 0 : Math.min(quickUntil - now, quickMinutes * 60_000);
+  const quick = remaining > 0;
+  const countdown = quick ? formatCountdown(remaining) : '';
+  return (
+    <button
+      type="button"
+      className={`new-piece ${quick ? 'is-quick' : over ? 'is-over' : ''}`}
+      onClick={onLog}
+      aria-describedby={quick ? 'quick-note' : undefined}
+    >
+      <GumMark size={quick ? 44 : 54} />
+      <span>New piece</span>
+      {quick && (
+        <span className="quick-countdown" id="quick-note">
+          <span className="quick-countdown-label">{quickMinutes}-min mark in</span>{' '}
+          <span className="quick-countdown-time" role="timer">
+            {countdown}
+          </span>
+        </span>
+      )}
+    </button>
+  );
+}
+
+export function Hero({ lastMs, over, loading, quickUntil, quickMinutes, onLog }: HeroProps) {
   return (
     <section className="card hero" aria-label="Log a piece">
       <SinceTimer lastMs={lastMs} loading={loading} />
-      <button type="button" className={`new-piece ${over ? 'is-over' : ''}`} onClick={onLog}>
-        <GumMark size={54} />
-        <span>New piece</span>
-      </button>
+      <NewPieceButton over={over} quickUntil={loading ? null : quickUntil} quickMinutes={quickMinutes} onLog={onLog} />
     </section>
   );
 }

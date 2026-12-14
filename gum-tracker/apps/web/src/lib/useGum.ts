@@ -7,7 +7,17 @@
 // refreshed by Realtime when the Shortcut logs a piece.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { DAY_MS, DEFAULT_DAILY_LIMIT, addDays, clampLimit, dateKey, startOfDay } from '@gum/stats';
+import {
+  DAY_MS,
+  DEFAULT_DAILY_LIMIT,
+  DEFAULT_QUICK_REPEAT_MINUTES,
+  addDays,
+  clampLimit,
+  clampQuickRepeat,
+  dateKey,
+  startOfDay,
+  type PieceSource,
+} from '@gum/stats';
 import { DB_SCHEMA, supabase } from './supabase';
 import { kv, outbox } from './idb';
 import { errorMessage } from './time';
@@ -25,6 +35,8 @@ interface Snapshot {
   firstChewedAt: string | null;
   lastChewedAt: string | null;
   limit: number;
+  /** Missing in snapshots saved before short gaps existed. */
+  quickRepeat?: number;
   savedAt: number;
 }
 
@@ -45,7 +57,7 @@ function asError(e: PgError | unknown): Error {
 async function fetchPieces(uid: string, sinceIso: string | null): Promise<Piece[]> {
   const out: Piece[] = [];
   for (let from = 0; ; from += PAGE) {
-    let q = supabase.from('pieces').select('id, chewed_at, note, created_at').eq('user_id', uid);
+    let q = supabase.from('pieces').select('id, chewed_at, note, source, created_at').eq('user_id', uid);
     if (sinceIso) q = q.gte('chewed_at', sinceIso);
     const { data, error } = await q
       .order('chewed_at', { ascending: false })
@@ -76,6 +88,7 @@ export function useGum(session: Session, notify: (message: string) => void) {
   const [firstChewedAt, setFirstChewedAt] = useState<string | null>(null);
   const [lastChewedAt, setLastChewedAt] = useState<string | null>(null);
   const [limit, setLimitState] = useState(DEFAULT_DAILY_LIMIT);
+  const [quickRepeat, setQuickRepeatState] = useState(DEFAULT_QUICK_REPEAT_MINUTES);
   const [status, setStatus] = useState<'loading' | 'ready'>('loading');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [online, setOnline] = useState(() => navigator.onLine);
@@ -90,6 +103,8 @@ export function useGum(session: Session, notify: (message: string) => void) {
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const limitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const limitPending = useRef(false);
+  const quickTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const quickPending = useRef(false);
 
   const reloadQueue = useCallback(async () => {
     const all = await outbox.all();
@@ -104,18 +119,20 @@ export function useGum(session: Session, notify: (message: string) => void) {
         fetchPieces(uid, new Date(sinceMs).toISOString()),
         edgePiece(uid, true),
         edgePiece(uid, false),
-        supabase.from('settings').select('daily_limit').eq('user_id', uid).maybeSingle(),
+        supabase.from('settings').select('daily_limit, quick_repeat_minutes').eq('user_id', uid).maybeSingle(),
       ]);
       if (settings.error) throw asError(settings.error);
       if (seq !== requestSeq.current) return; // a newer refresh is in flight
       const lim = clampLimit(settings.data?.daily_limit ?? DEFAULT_DAILY_LIMIT);
+      const quick = clampQuickRepeat(settings.data?.quick_repeat_minutes ?? DEFAULT_QUICK_REPEAT_MINUTES);
       setServer(pieces);
       setFirstChewedAt(first);
       setLastChewedAt(last);
       if (!limitPending.current) setLimitState(lim);
+      if (!quickPending.current) setQuickRepeatState(quick);
       setStatus('ready');
       setLoadError(null);
-      const snap: Snapshot = { server: pieces, since: sinceMs, firstChewedAt: first, lastChewedAt: last, limit: lim, savedAt: Date.now() };
+      const snap: Snapshot = { server: pieces, since: sinceMs, firstChewedAt: first, lastChewedAt: last, limit: lim, quickRepeat: quick, savedAt: Date.now() };
       void kv.set(`snapshot:${uid}`, snap);
     } catch (e) {
       if (seq !== requestSeq.current) return;
@@ -138,7 +155,7 @@ export function useGum(session: Session, notify: (message: string) => void) {
     const run = (async () => {
       const items = (await outbox.all()).filter((i) => i.user_id === uid);
       if (!items.length || !navigator.onLine) return;
-      const rows = items.map(({ id, user_id, chewed_at, note }) => ({ id, user_id, chewed_at, note }));
+      const rows = items.map(({ id, user_id, chewed_at, note, source }) => ({ id, user_id, chewed_at, note, source: source ?? 'tap' }));
       const { error, status: httpStatus } = await supabase
         .from('pieces')
         .upsert(rows, { onConflict: 'id', ignoreDuplicates: true });
@@ -178,6 +195,7 @@ export function useGum(session: Session, notify: (message: string) => void) {
         setFirstChewedAt(snap.firstChewedAt);
         setLastChewedAt(snap.lastChewedAt);
         setLimitState(snap.limit);
+        setQuickRepeatState(clampQuickRepeat(snap.quickRepeat ?? DEFAULT_QUICK_REPEAT_MINUTES));
         setStatus('ready');
       }
       await reloadQueue();
@@ -231,7 +249,7 @@ export function useGum(session: Session, notify: (message: string) => void) {
     const ids = new Set(server.map((p) => p.id));
     const pending = queued
       .filter((q) => !ids.has(q.id))
-      .map((q) => ({ id: q.id, chewed_at: q.chewed_at, note: q.note, pending: true }));
+      .map((q) => ({ id: q.id, chewed_at: q.chewed_at, note: q.note, source: q.source ?? 'tap', pending: true }));
     return [...pending, ...server].sort((a, b) => Date.parse(b.chewed_at) - Date.parse(a.chewed_at));
   }, [server, queued]);
 
@@ -250,13 +268,14 @@ export function useGum(session: Session, notify: (message: string) => void) {
   // ---------------------------------------------------------------- actions
 
   const logPieces = useCallback(
-    async (times: number[], note: string | null = null): Promise<string[]> => {
+    async (times: number[], note: string | null = null, source: PieceSource = 'tap'): Promise<string[]> => {
       const now = new Date().toISOString();
       const items: OutboxItem[] = times.map((ms) => ({
         id: crypto.randomUUID(),
         user_id: uid,
         chewed_at: new Date(ms).toISOString(),
         note,
+        source,
         queued_at: now,
       }));
       await outbox.putMany(items);
@@ -328,6 +347,24 @@ export function useGum(session: Session, notify: (message: string) => void) {
     [uid, scheduleRefresh],
   );
 
+  const setQuickRepeat = useCallback(
+    (next: number) => {
+      const value = clampQuickRepeat(next);
+      setQuickRepeatState(value);
+      quickPending.current = true;
+      clearTimeout(quickTimer.current);
+      quickTimer.current = setTimeout(async () => {
+        const { error } = await supabase.from('settings').upsert({ user_id: uid, quick_repeat_minutes: value });
+        quickPending.current = false;
+        if (error) {
+          notifyRef.current(navigator.onLine ? `Couldn't save your short-gap time: ${error.message}` : "You're offline. Your short-gap time wasn't saved.");
+          scheduleRefresh(0);
+        }
+      }, 450);
+    },
+    [uid, scheduleRefresh],
+  );
+
   const loadOlder = useCallback(async () => {
     sinceRef.current = sinceRef.current - OLDER_STEP_DAYS * DAY_MS;
     setSince(sinceRef.current);
@@ -340,7 +377,7 @@ export function useGum(session: Session, notify: (message: string) => void) {
     async (rows: { chewed_at: string; note: string | null }[], onProgress?: (done: number) => void) => {
       let done = 0;
       for (let i = 0; i < rows.length; i += 500) {
-        const batch = rows.slice(i, i + 500).map((r) => ({ user_id: uid, chewed_at: r.chewed_at, note: r.note }));
+        const batch = rows.slice(i, i + 500).map((r) => ({ user_id: uid, chewed_at: r.chewed_at, note: r.note, source: 'import' as const }));
         const { error } = await supabase.from('pieces').insert(batch);
         if (error) throw new Error(`Imported ${done} of ${rows.length}, then failed: ${error.message}`);
         done += batch.length;
@@ -356,6 +393,7 @@ export function useGum(session: Session, notify: (message: string) => void) {
     pieces,
     queuedCount: queued.length,
     limit,
+    quickRepeat,
     status,
     loadError,
     online,
@@ -363,7 +401,7 @@ export function useGum(session: Session, notify: (message: string) => void) {
     since,
     firstMs: bounds.first,
     lastMs: bounds.last,
-    actions: { logPieces, deletePieces, updatePiece, setLimit, loadOlder, fetchAll, importRows, refresh },
+    actions: { logPieces, deletePieces, updatePiece, setLimit, setQuickRepeat, loadOlder, fetchAll, importRows, refresh },
   };
 }
 

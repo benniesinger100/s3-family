@@ -42,14 +42,14 @@ echo "Testing $URL"
 request GET /summary "$GUM_API_TOKEN"
 check "GET /summary" 200
 before=$(field today_count)
-for k in today_count daily_limit remaining over_limit last_chewed_at avg_7d avg_prev_7d; do
+for k in today_count daily_limit remaining over_limit last_chewed_at avg_7d avg_prev_7d quick_repeat_minutes short_gaps_today shortest_gap_today_ms short_gaps_14d quick_repeat_until; do
   [[ "$(field $k)" == "<missing>" ]] && { fail=$((fail + 1)); echo "  FAIL  summary is missing $k"; }
 done
 
 request GET /widget "$GUM_API_TOKEN"
 check "GET /widget" 200
-shape=$(node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8")); const ok=o.today_count===Number(process.argv[1]) && o.days?.length===14 && o.hours?.length===24 && Array.isArray(o.recent) && o.recent.length<=5; process.stdout.write(ok?"ok":`days ${o.days?.length}, hours ${o.hours?.length}, recent ${o.recent?.length}, today ${o.today_count}`)' "$before" <<<"$body")
-[[ "$shape" == ok ]] && { pass=$((pass + 1)); echo "  PASS  widget has 14 days, 24 hours, <=5 recent"; } || { fail=$((fail + 1)); echo "  FAIL  widget shape: $shape"; }
+shape=$(node -e 'const o=JSON.parse(require("fs").readFileSync(0,"utf8")); const ok=o.today_count===Number(process.argv[1]) && o.days?.length===14 && o.hours?.length===24 && Array.isArray(o.recent) && o.recent.length<=5 && o.short_gaps_14d?.length===14 && typeof o.short_gaps_today==="number"; process.stdout.write(ok?"ok":`days ${o.days?.length}, hours ${o.hours?.length}, recent ${o.recent?.length}, today ${o.today_count}, short gaps ${o.short_gaps_14d?.length}`)' "$before" <<<"$body")
+[[ "$shape" == ok ]] && { pass=$((pass + 1)); echo "  PASS  widget has 14 days, 24 hours, <=5 recent, short gaps"; } || { fail=$((fail + 1)); echo "  FAIL  widget shape: $shape"; }
 
 request POST /log "$GUM_API_TOKEN" '{}'
 check "POST /log {}" 201

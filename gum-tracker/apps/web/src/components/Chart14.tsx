@@ -1,18 +1,31 @@
 import { useState } from 'react';
-import { formatDayShort, weekdayOf, type DayCount } from '@gum/stats';
+import { formatDayShort, shortGapsPhrase, weekdayOf, type DayCount } from '@gum/stats';
 
 const W = 340;
-const H = 168;
+const H = 184;
 const TOP = 22;
-const BOTTOM = 24; // x-axis band (day letters) inside the SVG so it's never clipped
+const BOTTOM = 40; // x-axis band (day letters, then short-gap counts) inside the SVG so it's never clipped
 const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 
 function plural(n: number) {
   return `${n} piece${n === 1 ? '' : 's'}`;
 }
 
-/** 14-day columns with a dashed daily-limit line; coral columns are over the limit. */
-export function Chart14({ series, limit, today }: { series: DayCount[]; limit: number; today: string }) {
+interface Props {
+  series: DayCount[];
+  /** Short gaps per day, same days as `series`. */
+  shortGaps: DayCount[];
+  quickMinutes: number;
+  limit: number;
+  today: string;
+}
+
+/**
+ * 14-day columns with a dashed daily-limit line; coral columns are over the limit.
+ * Under each day letter, a small red number counts that day's short gaps (blank for none).
+ */
+export function Chart14({ series, shortGaps, quickMinutes, limit, today }: Props) {
+  const gapsOn = (date: string) => shortGaps.find((g) => g.date === date)?.count ?? 0;
   const [active, setActive] = useState<number | null>(null);
   const n = series.length;
   const slot = W / n;
@@ -28,7 +41,8 @@ export function Chart14({ series, limit, today }: { series: DayCount[]; limit: n
 
   const total = series.reduce((a, d) => a + d.count, 0);
   const overDays = series.filter((d) => d.count > limit).length;
-  const summary = `Last 14 days: ${plural(total)} in total, over your limit of ${limit} on ${overDays} day${overDays === 1 ? '' : 's'}.`;
+  const totalGaps = shortGaps.reduce((a, d) => a + d.count, 0);
+  const summary = `Last 14 days: ${plural(total)} in total, over your limit of ${limit} on ${overDays} day${overDays === 1 ? '' : 's'}, ${shortGapsPhrase(totalGaps)}.`;
 
   return (
     <section className="card" aria-labelledby="chart-h">
@@ -63,7 +77,7 @@ export function Chart14({ series, limit, today }: { series: DayCount[]; limit: n
                 key={d.date}
                 className={`bar-g ${active === i ? 'is-active' : ''}`}
                 tabIndex={0}
-                aria-label={`${formatDayShort(d.date)}: ${plural(d.count)}${over ? ', over your limit' : ''}`}
+                aria-label={`${formatDayShort(d.date)}: ${plural(d.count)}${over ? ', over your limit' : ''}, ${shortGapsPhrase(gapsOn(d.date))}`}
                 onPointerEnter={() => setActive(i)}
                 onPointerLeave={() => setActive((a) => (a === i ? null : a))}
                 onFocus={() => setActive(i)}
@@ -76,9 +90,14 @@ export function Chart14({ series, limit, today }: { series: DayCount[]; limit: n
                     {d.count}
                   </text>
                 )}
-                <text x={x + barW / 2} y={H - 7} textAnchor="middle" className={`day-label ${isToday ? 'is-today' : ''}`}>
+                <text x={x + barW / 2} y={H - 23} textAnchor="middle" className={`day-label ${isToday ? 'is-today' : ''}`}>
                   {DAY_LETTERS[weekdayOf(d.date)]}
                 </text>
+                {gapsOn(d.date) > 0 && (
+                  <text x={x + barW / 2} y={H - 6} textAnchor="middle" className="short-gap-label">
+                    {gapsOn(d.date)}
+                  </text>
+                )}
               </g>
             );
           })}
@@ -91,10 +110,14 @@ export function Chart14({ series, limit, today }: { series: DayCount[]; limit: n
             aria-hidden="true"
           >
             <strong>{plural(series[active].count)}</strong>
+            {gapsOn(series[active].date) > 0 && <span className="tip-quick">{shortGapsPhrase(gapsOn(series[active].date))}</span>}
             <span>{series[active].date === today ? 'Today' : formatDayShort(series[active].date)}</span>
           </div>
         )}
       </div>
+      <p className="chart-caption muted">
+        <strong>Red numbers</strong> under the days count short gaps: a piece started under {quickMinutes} min after the one before.
+      </p>
       <details className="table-view">
         <summary>Show as table</summary>
         <table>
@@ -102,6 +125,7 @@ export function Chart14({ series, limit, today }: { series: DayCount[]; limit: n
             <tr>
               <th scope="col">Day</th>
               <th scope="col">Pieces</th>
+              <th scope="col">Short gaps</th>
             </tr>
           </thead>
           <tbody>
@@ -112,6 +136,7 @@ export function Chart14({ series, limit, today }: { series: DayCount[]; limit: n
                   {d.count}
                   {d.count > limit ? ' (over)' : ''}
                 </td>
+                <td>{gapsOn(d.date)}</td>
               </tr>
             ))}
           </tbody>
