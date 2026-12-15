@@ -16,6 +16,8 @@ import {
   dateKey,
   formatClock,
   formatDayShort,
+  normaliseFlavors,
+  resolveFlavor,
   staggeredTimes,
   startOfDay,
   todayPhrase,
@@ -29,6 +31,7 @@ export interface PieceRow {
   id: string;
   chewed_at: string;
   note: string | null;
+  flavor?: string | null;
 }
 
 export interface RateLimitResult {
@@ -39,19 +42,25 @@ export interface RateLimitResult {
 export interface UserSettings {
   daily_limit: number | null;
   quick_repeat_minutes: number | null;
+  /** The flavours to choose from (null: the defaults). */
+  flavors?: string[] | null;
+  /** The flavour picked last (null: the first in the list). */
+  last_flavor?: string | null;
 }
 
 /** Everything the handler needs from the database, scoped by user id. */
 export interface GumStore {
   /** The user's settings row, or null if they never changed a setting. */
   getSettings(userId: string): Promise<UserSettings | null>;
-  /** chewed_at and source of every piece with chewed_at >= sinceIso, oldest first. */
-  listPiecesSince(userId: string, sinceIso: string): Promise<{ chewed_at: string; source: PieceSource | null }[]>;
+  /** chewed_at, source and flavor of every piece with chewed_at >= sinceIso, oldest first. */
+  listPiecesSince(userId: string, sinceIso: string): Promise<{ chewed_at: string; source: PieceSource | null; flavor?: string | null }[]>;
   firstChewedAt(userId: string): Promise<string | null>;
   lastChewedAt(userId: string): Promise<string | null>;
   /** The most recent pieces by chewed_at, newest first. */
   listRecent(userId: string, limit: number): Promise<PieceRow[]>;
-  insertPieces(userId: string, rows: { chewed_at: string; note: string | null; source: PieceSource }[]): Promise<PieceRow[]>;
+  insertPieces(userId: string, rows: { chewed_at: string; note: string | null; source: PieceSource; flavor: string }[]): Promise<PieceRow[]>;
+  /** Remember the flavour picked last (upserts the settings row). */
+  setLastFlavor(userId: string, flavor: string): Promise<void>;
   /** Delete the most recently logged piece (by created_at) logged at or after sinceIso. */
   deleteLatestLoggedSince(userId: string, sinceIso: string): Promise<PieceRow | null>;
   rateLimitHit(bucket: string, limit: number, windowSeconds: number): Promise<RateLimitResult>;
@@ -149,12 +158,13 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
     });
   }
 
-  async function summaryFor(userId: string, atMs: number): Promise<Summary> {
+  /** The summary at atMs. Pass `known` when the settings were just read (null: no row). */
+  async function summaryFor(userId: string, atMs: number, known?: UserSettings | null): Promise<Summary> {
     const today = dateKey(atMs);
     // 14 full days for the averages + today.
     const since = toIso(startOfDay(addDays(today, -14)));
     const [settings, pieces, first, last] = await Promise.all([
-      cfg.store.getSettings(userId),
+      known !== undefined ? known : cfg.store.getSettings(userId),
       cfg.store.listPiecesSince(userId, since),
       cfg.store.firstChewedAt(userId),
       cfg.store.lastChewedAt(userId),
@@ -166,6 +176,8 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       quickRepeatMinutes: settings?.quick_repeat_minutes,
       firstChewedAt: first,
       lastChewedAt: last,
+      flavors: settings?.flavors,
+      lastFlavor: settings?.last_flavor,
     });
   }
 
@@ -176,7 +188,7 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
     try {
       return JSON.parse(text);
     } catch {
-      throw new HttpError(400, 'invalid_json', 'Body is not valid JSON. Send {} or e.g. {"note": "after lunch"}.');
+      throw new HttpError(400, 'invalid_json', 'Body is not valid JSON. Send {} or e.g. {"flavor": "Peppermint", "note": "after lunch"}.');
     }
   }
 
@@ -187,13 +199,39 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       throw new HttpError(400, parsed.error, parsed.message, parsed.field ? { field: parsed.field } : {});
     }
     const { note, chewedAtMs, count } = parsed.value;
+
+    // The flavour must be one of the list (any case); with none, use the current flavour.
+    const settings = await cfg.store.getSettings(userId);
+    const flavors = normaliseFlavors(settings?.flavors);
+    const resolved = resolveFlavor(parsed.value.flavor, flavors, settings?.last_flavor);
+    if (!resolved.ok) throw new HttpError(400, resolved.error, resolved.message, { field: 'flavor', flavors });
+    const flavor = resolved.value;
+
     const source = logSource(chewedAtMs, count, t);
-    const rows = staggeredTimes(chewedAtMs, count).map((ms) => ({ chewed_at: toIso(ms), note, source }));
+    const rows = staggeredTimes(chewedAtMs, count).map((ms) => ({ chewed_at: toIso(ms), note, source, flavor }));
     const logged = await cfg.store.insertPieces(userId, rows);
-    const summary = await summaryFor(userId, t);
+
+    // A tap that names its flavour makes it the current one, so the dashboard's switch and a
+    // plain /log follow. Back-dated or batched pieces don't change it.
+    let lastFlavor = settings?.last_flavor ?? null;
+    if (parsed.value.flavor && source === 'tap' && lastFlavor !== flavor) {
+      try {
+        await cfg.store.setLastFlavor(userId, flavor);
+        lastFlavor = flavor;
+      } catch (e) {
+        // The piece is saved; failing now would make the Shortcut log it twice.
+        log('last_flavor_not_saved', { error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    const summary = await summaryFor(userId, t, {
+      daily_limit: settings?.daily_limit ?? null,
+      quick_repeat_minutes: settings?.quick_repeat_minutes ?? null,
+      flavors,
+      last_flavor: lastFlavor,
+    });
 
     const loggedDay = dateKey(chewedAtMs);
-    const what = count === 1 ? 'Logged' : `Logged ${count} pieces`;
+    const what = count === 1 ? `Logged ${flavor}` : `Logged ${count} ${flavor} pieces`;
     const when = loggedDay === summary.date ? '' : ` for ${formatDayShort(loggedDay)}`;
     return { status: 201, body: { ...summary, logged, message: `${what}${when}. ${cap(todayPhrase(summary))}.` } };
   }
@@ -229,6 +267,8 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       quickRepeatMinutes: settings?.quick_repeat_minutes,
       firstChewedAt: first,
       recent,
+      flavors: settings?.flavors,
+      lastFlavor: settings?.last_flavor,
     });
     return { status: 200, body: { ...data, message: summaryMessage(data, t) } };
   }
@@ -241,7 +281,8 @@ export function createHandler(cfg: HandlerConfig): (req: Request) => Promise<Res
       throw new HttpError(404, 'nothing_to_undo', 'Nothing was logged in the last 10 minutes, so there is nothing to undo.', { ...summary });
     }
     const day = dateKey(removed.chewed_at);
-    const label = day === summary.date ? formatClock(removed.chewed_at) : `${formatDayShort(day)} ${formatClock(removed.chewed_at)}`;
+    const at = day === summary.date ? formatClock(removed.chewed_at) : `${formatDayShort(day)} ${formatClock(removed.chewed_at)}`;
+    const label = removed.flavor ? `${at} ${removed.flavor}` : at;
     return {
       status: 200,
       body: { ...summary, undone: removed, message: `Removed the ${label} piece. ${cap(todayPhrase(summary))}.` },

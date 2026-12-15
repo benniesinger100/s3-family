@@ -12,21 +12,34 @@ interface Row extends PieceRow {
   source?: 'tap' | 'backfill' | 'import';
 }
 
+const LIST = ['Peppermint', 'Wintermint'];
+
 function memoryStore(clock: { now: number }) {
   const rows: Row[] = [];
   let seq = 0;
   let limit: number | null = null;
   let quick: number | null = null;
-  const rate = { allowed: true, retry: 17, throws: false, calls: 0 };
+  // The settings row as PostgREST returns it: null until a setting is saved, then with the
+  // column defaults (flavors = Peppermint, Wintermint; last_flavor = null).
+  let row: { flavors: string[]; last_flavor: string | null } | null = null;
+  const flavorWrites: string[] = [];
+  const rate = { allowed: true, retry: 17, throws: false, calls: 0, lastFlavorThrows: false };
   const store: GumStore = {
     async getSettings() {
-      return limit === null && quick === null ? null : { daily_limit: limit, quick_repeat_minutes: quick };
+      return limit === null && quick === null && row === null
+        ? null
+        : { daily_limit: limit, quick_repeat_minutes: quick, flavors: row?.flavors ?? LIST, last_flavor: row?.last_flavor ?? null };
+    },
+    async setLastFlavor(_userId, flavor) {
+      if (rate.lastFlavorThrows) throw new Error('settings write failed');
+      flavorWrites.push(flavor);
+      row = { flavors: row?.flavors ?? LIST, last_flavor: flavor };
     },
     async listPiecesSince(userId, since) {
       return rows
         .filter((r) => r.user_id === userId && r.chewed_at >= since)
         .sort((a, b) => a.chewed_at.localeCompare(b.chewed_at))
-        .map((r) => ({ chewed_at: r.chewed_at, source: r.source ?? null }));
+        .map((r) => ({ chewed_at: r.chewed_at, source: r.source ?? null, flavor: r.flavor ?? null }));
     },
     async firstChewedAt(userId) {
       return rows.filter((r) => r.user_id === userId).map((r) => r.chewed_at).sort()[0] ?? null;
@@ -39,12 +52,12 @@ function memoryStore(clock: { now: number }) {
         .filter((r) => r.user_id === userId)
         .sort((x, y) => y.chewed_at.localeCompare(x.chewed_at) || y.id.localeCompare(x.id))
         .slice(0, n)
-        .map(({ id, chewed_at, note }) => ({ id, chewed_at, note }));
+        .map(({ id, chewed_at, note, flavor }) => ({ id, chewed_at, note, flavor: flavor ?? null }));
     },
     async insertPieces(userId, input) {
       const created = input.map((r) => ({ ...r, id: `p${++seq}`, user_id: userId, created_at: clock.now }));
       rows.push(...created);
-      return created.map(({ id, chewed_at, note }) => ({ id, chewed_at, note }));
+      return created.map(({ id, chewed_at, note, flavor }) => ({ id, chewed_at, note, flavor }));
     },
     async deleteLatestLoggedSince(userId, since) {
       const sinceMs = Date.parse(since);
@@ -54,7 +67,7 @@ function memoryStore(clock: { now: number }) {
       const hit = cands[0];
       if (!hit) return null;
       rows.splice(rows.indexOf(hit), 1);
-      return { id: hit.id, chewed_at: hit.chewed_at, note: hit.note };
+      return { id: hit.id, chewed_at: hit.chewed_at, note: hit.note, flavor: hit.flavor ?? null };
     },
     async rateLimitHit() {
       rate.calls++;
@@ -62,7 +75,15 @@ function memoryStore(clock: { now: number }) {
       return { allowed: rate.allowed, retryAfterSeconds: rate.retry };
     },
   };
-  return { store, rows, rate, setLimit: (n: number | null) => (limit = n), setQuick: (n: number | null) => (quick = n) };
+  return {
+    store,
+    rows,
+    rate,
+    flavorWrites,
+    setLimit: (n: number | null) => (limit = n),
+    setQuick: (n: number | null) => (quick = n),
+    setFlavors: (flavors: string[], last: string | null = null) => (row = { flavors, last_flavor: last }),
+  };
 }
 
 function setup(overrides: Partial<Parameters<typeof createHandler>[0]> = {}) {
@@ -137,7 +158,7 @@ describe('POST /log', () => {
       last_chewed_at: '2026-12-10T17:00:00.000Z',
       avg_7d: null,
       avg_prev_7d: null,
-      message: 'Logged. 1 today (7 left).',
+      message: 'Logged Peppermint. 1 today (7 left).',
     });
     expect(r.body.logged).toHaveLength(1);
     expect(mem.rows[0].user_id).toBe(OWNER);
@@ -158,7 +179,7 @@ describe('POST /log', () => {
       '2026-12-10T16:58:00.000Z',
     ]);
     expect(r.body.logged.every((p: PieceRow) => p.note === 'walk')).toBe(true);
-    expect(r.body.message).toBe('Logged 3 pieces. 3 today (5 left).');
+    expect(r.body.message).toBe('Logged 3 Peppermint pieces. 3 today (5 left).');
   });
 
   it('back-dates to an earlier day and says so', async () => {
@@ -166,7 +187,7 @@ describe('POST /log', () => {
     const r = await call('POST', '/log', { chewed_at: '2026-12-09T15:00:00-05:00' });
     expect(r.status).toBe(201);
     expect(r.body.today_count).toBe(0);
-    expect(r.body.message).toBe('Logged for Wed, Dec 9. 0 today (8 left).');
+    expect(r.body.message).toBe('Logged Peppermint for Wed, Dec 9. 0 today (8 left).');
   });
 
   it('rejects a time more than a minute ahead with 400', async () => {
@@ -190,7 +211,7 @@ describe('POST /log', () => {
     await call('POST', '/log', { count: 2 });
     const r = await call('POST', '/log', {});
     expect(r.body).toMatchObject({ today_count: 3, remaining: 0, over_limit: true });
-    expect(r.body.message).toBe('Logged. 3 today (1 over your limit of 2).');
+    expect(r.body.message).toBe('Logged Peppermint. 3 today (1 over your limit of 2).');
   });
 });
 
@@ -311,6 +332,125 @@ describe('short gaps', () => {
   });
 });
 
+describe('flavours', () => {
+  it('logs a valid flavour in any case, saves the listed spelling and names it in the message', async () => {
+    const { call, mem } = setup();
+    const r = await call('POST', '/log', { flavor: 'wINTERmint' });
+    expect(r.status).toBe(201);
+    expect(mem.rows.map((x) => x.flavor)).toEqual(['Wintermint']);
+    expect(r.body.logged[0].flavor).toBe('Wintermint');
+    expect(r.body.message).toBe('Logged Wintermint. 1 today (7 left).');
+    expect(r.body.today_by_flavor).toEqual([
+      { flavor: 'Peppermint', count: 0 },
+      { flavor: 'Wintermint', count: 1 },
+    ]);
+  });
+
+  it('a tap with a flavour becomes the current flavour; back-dated pieces leave it alone', async () => {
+    const { call, mem, clock } = setup();
+    await call('POST', '/log', { flavor: 'Wintermint' });
+    expect(mem.flavorWrites).toEqual(['Wintermint']);
+    const plain = await call('POST', '/log', {});
+    expect(plain.body.message).toBe('Logged Wintermint. 2 today (6 left).');
+    expect(plain.body.last_flavor).toBe('Wintermint');
+    // Same flavour again: nothing to write.
+    await call('POST', '/log', { flavor: 'wintermint' });
+    expect(mem.flavorWrites).toEqual(['Wintermint']);
+    // Back-dated and batched pieces don't change the current flavour.
+    await call('POST', '/log', { flavor: 'Peppermint', chewed_at: new Date(clock.now - 3 * 3600_000).toISOString() });
+    await call('POST', '/log', { flavor: 'Peppermint', count: 2 });
+    expect(mem.flavorWrites).toEqual(['Wintermint']);
+    expect((await call('GET', '/summary')).body.last_flavor).toBe('Wintermint');
+  });
+
+  it('with no flavour, uses last_flavor, or the first flavour when none was picked yet', async () => {
+    const fresh = setup();
+    const a = await fresh.call('POST', '/log', {});
+    expect(a.body.message).toBe('Logged Peppermint. 1 today (7 left).');
+    expect(fresh.mem.rows[0].flavor).toBe('Peppermint');
+    expect(fresh.mem.flavorWrites).toEqual([]);
+
+    const picked = setup();
+    picked.mem.setFlavors(['Peppermint', 'Wintermint'], 'Wintermint');
+    for (const body of [undefined, '', {}, { flavor: null }, { flavor: '  ' }]) {
+      const r = await picked.call('POST', '/log', body);
+      expect(r.status).toBe(201);
+    }
+    expect(picked.mem.rows.map((x) => x.flavor)).toEqual(Array(5).fill('Wintermint'));
+    expect(picked.mem.flavorWrites).toEqual([]);
+  });
+
+  it('refuses a flavour that is not in the list with a clear 400, and saves nothing', async () => {
+    const { call, mem } = setup();
+    const r = await call('POST', '/log', { flavor: 'Spearmint' });
+    expect(r.status).toBe(400);
+    expect(r.body).toEqual({
+      error: 'invalid_flavor',
+      message: 'Unknown flavour "Spearmint". Use one of: Peppermint, Wintermint.',
+      field: 'flavor',
+      flavors: ['Peppermint', 'Wintermint'],
+    });
+    const notText = await call('POST', '/log', { flavor: 7 });
+    expect(notText.status).toBe(400);
+    expect(notText.body.error).toBe('invalid_flavor');
+    expect(mem.rows).toHaveLength(0);
+    expect(mem.flavorWrites).toEqual([]);
+  });
+
+  it('accepts flavours added to the list later', async () => {
+    const { call, mem } = setup();
+    mem.setFlavors(['Peppermint', 'Wintermint', 'Spearmint']);
+    const r = await call('POST', '/log', { flavor: 'spearmint' });
+    expect(r.status).toBe(201);
+    expect(r.body.message).toBe('Logged Spearmint. 1 today (7 left).');
+    expect(r.body.flavors).toEqual(['Peppermint', 'Wintermint', 'Spearmint']);
+  });
+
+  it('still answers 201 if remembering the flavour fails, so the Shortcut does not log twice', async () => {
+    const { call, mem } = setup();
+    mem.rate.lastFlavorThrows = true;
+    const r = await call('POST', '/log', { flavor: 'Wintermint' });
+    expect(r.status).toBe(201);
+    expect(mem.rows).toHaveLength(1);
+    expect(r.body.last_flavor).toBe('Peppermint');
+  });
+
+  it('/summary and /widget report the list, last_flavor, today and the last 14 days by flavour', async () => {
+    const { call, mem, clock } = setup();
+    mem.setFlavors(['Peppermint', 'Wintermint'], 'Wintermint');
+    const H = 3600_000;
+    mem.rows.push(
+      { id: 'a', user_id: OWNER, chewed_at: new Date(clock.now - 2 * H).toISOString(), note: null, created_at: 0, source: 'tap', flavor: 'Peppermint' },
+      { id: 'b', user_id: OWNER, chewed_at: new Date(clock.now - 1 * H).toISOString(), note: null, created_at: 0, source: 'tap', flavor: 'Wintermint' },
+      { id: 'c', user_id: OWNER, chewed_at: new Date(clock.now - 0.5 * H).toISOString(), note: null, created_at: 0, source: 'tap', flavor: 'Wintermint' },
+      { id: 'd', user_id: OWNER, chewed_at: new Date(clock.now - 30 * H).toISOString(), note: null, created_at: 0, source: 'tap', flavor: null },
+    );
+    for (const path of ['/summary', '/widget']) {
+      const r = await call('GET', path);
+      expect(r.status).toBe(200);
+      expect(r.body.flavors).toEqual(['Peppermint', 'Wintermint']);
+      expect(r.body.last_flavor).toBe('Wintermint');
+      expect(r.body.today_by_flavor).toEqual([
+        { flavor: 'Peppermint', count: 1 },
+        { flavor: 'Wintermint', count: 2 },
+      ]);
+      expect(r.body.flavors_14d).toHaveLength(14);
+      expect(r.body.flavors_14d[13]).toEqual({
+        date: '2026-12-10',
+        count: 3,
+        by_flavor: [
+          { flavor: 'Peppermint', count: 1 },
+          { flavor: 'Wintermint', count: 2 },
+          { flavor: null, count: 0 },
+        ],
+      });
+      expect(r.body.flavors_14d[12].by_flavor.find((c: { flavor: string | null }) => c.flavor === null).count).toBe(1);
+    }
+    const w = await call('GET', '/widget');
+    expect(w.body.recent.map((p: { flavor: string | null }) => p.flavor)).toEqual(['Wintermint', 'Wintermint', 'Peppermint', null]);
+  });
+});
+
 describe('POST /undo', () => {
   it('removes the most recently logged piece, even if back-dated', async () => {
     const { call, clock } = setup();
@@ -321,7 +461,7 @@ describe('POST /undo', () => {
     expect(r.status).toBe(200);
     expect(r.body.undone.chewed_at).toBe('2026-12-10T13:00:00Z'.replace('Z', '.000Z'));
     expect(r.body.today_count).toBe(1);
-    expect(r.body.message).toBe('Removed the 8:00 AM piece. 1 today (7 left).');
+    expect(r.body.message).toBe('Removed the 8:00 AM Peppermint piece. 1 today (7 left).');
   });
 
   it('only looks back 10 minutes', async () => {

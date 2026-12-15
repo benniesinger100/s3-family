@@ -70,7 +70,7 @@ export function Setup({ session }: { session: Session }) {
         </summary>
         <div className="stack">
           <p className="muted small">
-            The Shortcut and the Scriptable widget need the API URL below plus your personal token. The token is
+            The Shortcuts (Peppermint, Wintermint) and the Scriptable widget need the API URL below plus your personal token. The token is
             never shown here: it lives only in Supabase secrets and on your phone (see the README).
           </p>
           <CopyField label="API URL" value={functionUrl} />

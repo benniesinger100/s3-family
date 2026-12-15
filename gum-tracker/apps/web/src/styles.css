@@ -31,10 +31,34 @@
   --text: #eaf4ff;
   --muted: #9fb2cc;
   --border: #1d3a63;
+  /* Flavours, in the order of gum.settings.flavors (Peppermint, Wintermint, then two spare
+     slots). Checked for colour-blind separation and contrast on the cards; the letter badges
+     use navy ink on them (6:1 or more). Unlisted flavours are slate, "No flavour" a dim slate
+     (3.4:1, a dashed ring on badges). */
+  --flv-1: #22b386;
+  --flv-2: #5b8ff0;
+  --flv-3: #c98b1e;
+  --flv-4: #b27be6;
+  --flv-other: #8a9bb8;
+  --flv-none: #5d7193;
+  --flv-ink: #06101f;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 12px 30px -14px rgb(0 0 0 / 0.75);
   --radius: 22px;
   --font-display: 'Fredoka', ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
   --font-text: 'Nunito Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+/* Visible to screen readers only. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 * {
@@ -655,20 +679,24 @@ textarea {
   margin-top: 14px;
 }
 .day-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
+  display: block;
   font-size: 16px;
   padding: 6px 2px;
   border-bottom: 1px solid var(--border);
 }
+.day-title {
+  display: block;
+}
 .day-count {
+  display: block;
+  overflow: hidden;
+  margin-top: 1px;
   font-family: var(--font-text);
   font-size: 13px;
   font-weight: 800;
   color: var(--muted);
 }
-.day-count.is-over,
+.day-count .is-over,
 .day-count .is-quick {
   color: var(--alert-ink);
 }
@@ -1034,4 +1062,285 @@ textarea:focus {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* ------------------------------------------------------------ flavours */
+.flv-1 {
+  --flv: var(--flv-1);
+}
+.flv-2 {
+  --flv: var(--flv-2);
+}
+.flv-3 {
+  --flv: var(--flv-3);
+}
+.flv-4 {
+  --flv: var(--flv-4);
+}
+.flv-other {
+  --flv: var(--flv-other);
+}
+.flv-none {
+  --flv: var(--flv-none);
+}
+.flavor-badge {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--flv);
+  color: var(--flv-ink);
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.flavor-badge.flv-none {
+  background: transparent;
+  border: 1.5px dashed color-mix(in srgb, var(--muted) 70%, transparent);
+}
+.flv-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--flv);
+  margin-right: 4px;
+  vertical-align: 0.05em;
+}
+.flv-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--flv);
+  flex: none;
+}
+
+/* The switch above New piece (large) and the pickers in forms (small chips). Native radios. */
+.flavor-picker {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.flavor-picker legend.field-label {
+  padding: 0;
+  margin-bottom: 6px;
+}
+.seg-option {
+  position: relative;
+  display: block;
+  cursor: pointer;
+}
+.seg-option input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.seg-face {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  border-radius: 999px;
+  font-weight: 800;
+  color: var(--muted);
+  white-space: nowrap;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.seg-option input:checked + .seg-face {
+  background: var(--flv);
+  color: var(--flv-ink);
+}
+.seg-option input:checked + .seg-face .flavor-badge {
+  background: var(--flv-ink);
+  color: var(--flv);
+  border-color: transparent;
+}
+.seg-option.flv-none input:checked + .seg-face {
+  background: var(--brand-soft);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--muted) 70%, transparent);
+}
+.seg-option.flv-none input:checked + .seg-face .flavor-badge {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--muted) 70%, transparent);
+}
+.seg-option input:focus-visible + .seg-face {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+.flavor-picker:disabled .seg-option {
+  opacity: 0.6;
+  cursor: default;
+}
+.flavor-picker.is-large .seg-group {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.flavor-picker.is-large .seg-face {
+  padding: 0 14px 0 10px;
+  font-size: 16px;
+}
+.flavor-picker.is-large .flavor-badge {
+  width: 26px;
+  height: 26px;
+  font-size: 13px;
+}
+.flavor-picker.is-small .seg-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.flavor-picker.is-small .seg-face {
+  padding: 0 14px 0 9px;
+  font-size: 14px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.flavor-picker.is-small .seg-option input:checked + .seg-face {
+  box-shadow: none;
+}
+.hero .flavor-picker.is-small .seg-group {
+  justify-content: center;
+}
+
+/* History: day headers wrap between phrases; each line's leading separator sits in the
+   clipped strip to the left, so no line starts with "·". */
+.day-parts {
+  display: block;
+  margin-left: -1.1em;
+}
+.day-part {
+  display: inline-block;
+  white-space: nowrap;
+}
+.day-part:first-child {
+  margin-left: 1.1em;
+}
+.day-sep {
+  display: inline-block;
+  width: 1.1em;
+  text-align: center;
+  color: var(--muted);
+}
+.piece-row .flavor-badge {
+  margin-left: 2px;
+}
+
+/* Figures: today's split */
+.figure-wide {
+  grid-column: 1 / -1;
+}
+.split-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 6px 0 12px;
+}
+.split-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.split-num {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 24px;
+  line-height: 1.1;
+  color: var(--text);
+}
+.split-bar {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  border-radius: 5px;
+  overflow: hidden;
+}
+.split-bar.is-empty {
+  background: var(--brand-soft);
+}
+.split-seg {
+  background: var(--flv);
+  min-width: 4px;
+}
+
+/* 14-day chart: stacked segments + legend */
+.bar-seg {
+  fill: var(--flv);
+  transition: opacity 0.15s;
+}
+.bar-g.is-active .bar-seg {
+  opacity: 0.8;
+}
+.bar-g:focus-visible .bar-seg {
+  stroke: var(--text);
+  stroke-width: 1.5;
+}
+.bar-label.is-over {
+  fill: var(--alert-ink);
+}
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin: -2px 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.legend-limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.chart-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.chart-legend ul {
+  display: contents;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.chart-tip .tip-flavors {
+  display: grid;
+  gap: 1px;
+  margin: 2px 0;
+  justify-items: start;
+  font-weight: 700;
+}
+.chart-tip .tip-flavors span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.table-view td.cell-flavors {
+  line-height: 1.35;
 }

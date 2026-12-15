@@ -1,6 +1,8 @@
 import { formatCountdown } from '@gum/stats';
 import { useNow } from '../lib/useNow';
 import { formatElapsed } from '../lib/time';
+import type { FlavorLooks } from '../lib/flavors';
+import { FlavorPicker } from './FlavorPicker';
 import { GumMark } from './Icons';
 
 /** Digits in fixed-width cells so the ticking timer doesn't jiggle. */
@@ -54,6 +56,11 @@ interface HeroProps {
   quickUntil: number | null;
   /** N, for the "30-min mark" wording. */
   quickMinutes: number;
+  /** The flavours to pick from, the one picked (saved with each tap) and how to draw them. */
+  flavors: string[];
+  flavor: string;
+  looks: FlavorLooks;
+  onFlavor: (flavor: string) => void;
   onLog: () => void;
 }
 
@@ -91,10 +98,21 @@ function NewPieceButton({ over, quickUntil, quickMinutes, onLog }: Pick<HeroProp
   );
 }
 
-export function Hero({ lastMs, over, loading, quickUntil, quickMinutes, onLog }: HeroProps) {
+export function Hero({ lastMs, over, loading, quickUntil, quickMinutes, flavors, flavor, looks, onFlavor, onLog }: HeroProps) {
   return (
     <section className="card hero" aria-label="Log a piece">
       <SinceTimer lastMs={lastMs} loading={loading} />
+      <FlavorPicker
+        name="hero-flavor"
+        label="Flavour for new pieces"
+        hideLabel
+        // Two flavours make a pill switch; more wrap as chips so they fit a phone screen.
+        size={flavors.length > 2 ? 'small' : 'large'}
+        options={flavors}
+        value={flavor}
+        looks={looks}
+        onChange={(f) => f && onFlavor(f)}
+      />
       <NewPieceButton over={over} quickUntil={loading ? null : quickUntil} quickMinutes={quickMinutes} onLog={onLog} />
     </section>
   );

@@ -42,7 +42,8 @@ echo "Testing $URL"
 request GET /summary "$GUM_API_TOKEN"
 check "GET /summary" 200
 before=$(field today_count)
-for k in today_count daily_limit remaining over_limit last_chewed_at avg_7d avg_prev_7d quick_repeat_minutes short_gaps_today shortest_gap_today_ms short_gaps_14d quick_repeat_until; do
+current=$(field last_flavor)
+for k in today_count daily_limit remaining over_limit last_chewed_at avg_7d avg_prev_7d quick_repeat_minutes short_gaps_today shortest_gap_today_ms short_gaps_14d quick_repeat_until flavors last_flavor today_by_flavor flavors_14d; do
   [[ "$(field $k)" == "<missing>" ]] && { fail=$((fail + 1)); echo "  FAIL  summary is missing $k"; }
 done
 
@@ -60,6 +61,17 @@ if is_int "$before" && is_int "$after" && [[ "$after" -eq $((before + 1)) ]]; th
 request POST /undo "$GUM_API_TOKEN"
 check "POST /undo" 200
 is_int "$before" && [[ "$(field today_count)" == "$before" ]] && { pass=$((pass + 1)); echo "  PASS  undo restored today_count to $before"; } || { fail=$((fail + 1)); echo "  FAIL  undo left today_count at $(field today_count)"; }
+
+# Flavours: the current one in lower case (so last_flavor doesn't change), then undo it.
+lower=$(node -e 'process.stdout.write(process.argv[1].toLowerCase())' "$current")
+request POST /log "$GUM_API_TOKEN" "{\"flavor\":\"$lower\"}"
+check "POST /log {\"flavor\":\"$lower\"}" 201
+[[ "$(field message)" == "Logged $current."* ]] && { pass=$((pass + 1)); echo "  PASS  message names the flavour ($current)"; } || { fail=$((fail + 1)); echo "  FAIL  message: $(field message)"; }
+request POST /undo "$GUM_API_TOKEN"
+check "POST /undo (flavour piece)" 200
+
+request POST /log "$GUM_API_TOKEN" '{"flavor":"not-a-flavour"}'
+check "unknown flavor -> 400" 400
 
 request GET /summary "not-the-right-token"
 check "bad token -> 401" 401

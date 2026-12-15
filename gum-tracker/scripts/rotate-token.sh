@@ -141,6 +141,7 @@ show_token
 cat <<EOF
   Next, on your iPhone:
     1. Scriptable: run the "Gum" script > Change URL or token > paste the token.
-    2. Shortcuts: in "Log gum", "Log gum with note" and "Undo gum", edit the
+    2. Shortcuts: in "Peppermint", "Wintermint" (and "Log gum with note",
+       "Undo gum" or an old "Log gum" if you have them), edit the
        Authorization header of Get Contents of URL to: Bearer <the token>
 EOF

@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { MAX_FUTURE_MS, NOTE_MAX, formatClock, formatDuration, normaliseNote, type Gap } from '@gum/stats';
+import type { FlavorLooks } from '../lib/flavors';
 import { fromLocalInput, toLocalInput, errorMessage } from '../lib/time';
 import type { Piece } from '../lib/types';
+import { FlavorPicker } from './FlavorPicker';
 import { Modal } from './Modal';
 
 interface Props {
@@ -10,14 +12,17 @@ interface Props {
   /** The short gap that follows this piece, if any. */
   quickNext?: Gap<Piece> | null;
   quickMinutes: number;
+  flavors: string[];
+  looks: FlavorLooks;
   onClose: () => void;
-  onSave: (id: string, patch: { chewed_at: string; note: string | null }) => Promise<void>;
+  onSave: (id: string, patch: { chewed_at: string; note: string | null; flavor: string | null }) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }
 
-export function EditPieceModal({ piece, focusNote, quickNext, quickMinutes, onClose, onSave, onDelete }: Props) {
+export function EditPieceModal({ piece, focusNote, quickNext, quickMinutes, flavors, looks, onClose, onSave, onDelete }: Props) {
   const [when, setWhen] = useState('');
   const [note, setNote] = useState('');
+  const [flavor, setFlavor] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,6 +31,7 @@ export function EditPieceModal({ piece, focusNote, quickNext, quickMinutes, onCl
     if (!piece) return;
     setWhen(toLocalInput(Date.parse(piece.chewed_at)));
     setNote(piece.note ?? '');
+    setFlavor(piece.flavor ?? null);
     setConfirming(false);
     setError(null);
   }, [piece]);
@@ -41,7 +47,7 @@ export function EditPieceModal({ piece, focusNote, quickNext, quickMinutes, onCl
     try {
       // Keep the original seconds if the minute didn't change.
       const sameMinute = toLocalInput(Date.parse(piece.chewed_at)) === when;
-      await onSave(piece.id, { chewed_at: sameMinute ? piece.chewed_at : new Date(ms).toISOString(), note: normaliseNote(note) });
+      await onSave(piece.id, { chewed_at: sameMinute ? piece.chewed_at : new Date(ms).toISOString(), note: normaliseNote(note), flavor });
       onClose();
     } catch (err) {
       setError(errorMessage(err));
@@ -66,6 +72,10 @@ export function EditPieceModal({ piece, focusNote, quickNext, quickMinutes, onCl
   }
 
   const count = [...note].length;
+  // The list, the piece's own flavour if it has since left the list, and "No flavour".
+  const options: (string | null)[] = [...flavors];
+  if (piece?.flavor && !flavors.includes(piece.flavor)) options.push(piece.flavor);
+  options.push(null);
   return (
     <Modal open={piece !== null} title={confirming ? 'Delete this piece?' : 'Edit piece'} onClose={onClose}>
       {confirming ? (
@@ -100,6 +110,7 @@ export function EditPieceModal({ piece, focusNote, quickNext, quickMinutes, onCl
             <span className="field-label">When (Toronto time)</span>
             <input type="datetime-local" required value={when} max={toLocalInput(Date.now())} onChange={(e) => setWhen(e.target.value)} />
           </label>
+          <FlavorPicker name="edit-flavor" label="Flavour" options={options} value={flavor} looks={looks} onChange={setFlavor} />
           <label className="field">
             <span className="field-label">
               Note <span className={`counter ${count > NOTE_MAX ? 'is-over' : ''}`}>{count}/{NOTE_MAX}</span>

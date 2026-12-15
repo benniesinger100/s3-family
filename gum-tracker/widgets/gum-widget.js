@@ -47,6 +47,17 @@ const HEX = {
   alertInk: ['#b23a3a', '#ff8f87'],
   alertSoft: ['#fbe3e1', '#3a1b2b'],
 };
+// Flavour colours in the order of gum.settings.flavors (Peppermint, Wintermint, two spares),
+// as on the dashboard; the light versions are darker so they hold 3:1 on the light background.
+// Unlisted flavours are slate; "No flavour" a dim slate.
+const FLAVOR_HEX = [
+  ['#13916b', '#22b386'],
+  ['#3f74d8', '#5b8ff0'],
+  ['#a8700f', '#c98b1e'],
+  ['#8a55c9', '#b27be6'],
+];
+const FLAVOR_OTHER = ['#64779a', '#8a9bb8'];
+const FLAVOR_NONE = ['#7a8aa4', '#5d7193'];
 const BRAND = '#2f6bd2'; // the gum's vibrant blue: bars, fills
 const ALERT = '#c94848'; // coral: over the limit
 const dyn = ([light, dark]) => Color.dynamic(new Color(light), new Color(dark));
@@ -283,8 +294,14 @@ function viewModel(summary, stale, now) {
   const today = torontoDate(now);
   const quickUntil = summary.quick_repeat_until ? new Date(summary.quick_repeat_until) : null;
   const shortDays = Array.isArray(summary.short_gaps_14d) ? summary.short_gaps_14d : null;
+  // Today's pieces by flavour (absent from an older function, or from an earlier day's cache).
+  const flavors = Array.isArray(summary.flavors) ? summary.flavors : [];
+  const byFlavor = sameDay && Array.isArray(summary.today_by_flavor) ? summary.today_by_flavor : null;
   return {
     count,
+    flavors,
+    // Listed flavours always (even at 0); "No flavour" or unlisted ones only when they have pieces.
+    split: byFlavor ? byFlavor.filter((c) => c.count > 0 || (c.flavor !== null && flavors.includes(c.flavor))) : null,
     // Short gaps (absent from an older function: then nothing turns red).
     quickMinutes: summary.quick_repeat_minutes || 30,
     quickUntil: quickUntil && !isNaN(quickUntil.getTime()) ? quickUntil : null,
@@ -415,6 +432,56 @@ function addSince(parent, vm, now) {
   d.leftAlignText();
 }
 
+/** A flavour's colour: its slot in the list, slate when unlisted, dim slate for none. */
+function flavorColor(vm, flavor) {
+  const i = flavor === null ? -1 : vm.flavors.indexOf(flavor);
+  return dyn(flavor === null ? FLAVOR_NONE : i >= 0 && i < FLAVOR_HEX.length ? FLAVOR_HEX[i] : FLAVOR_OTHER);
+}
+
+/** A flavour's name: in full, or its first letter when space is short ("none" for none). */
+function flavorName(flavor, short) {
+  if (flavor === null) return short ? 'none' : 'No flavour';
+  return short ? flavor.slice(0, 1).toUpperCase() : flavor;
+}
+
+function addDot(parent, color, size = 8) {
+  const dot = parent.addStack();
+  dot.size = new Size(size, size);
+  dot.cornerRadius = size / 2;
+  dot.backgroundColor = color;
+  return dot;
+}
+
+/** Today's split on one row: "● 4 Peppermint  ● 2 Wintermint" (letters for 3 or more). */
+function addSplitRow(parent, vm, fontSize) {
+  const row = parent.addStack();
+  row.layoutHorizontally();
+  row.centerAlignContent();
+  const short = vm.split.length > 2;
+  vm.split.forEach((c, i) => {
+    if (i) row.addSpacer(short ? 8 : 10);
+    addDot(row, flavorColor(vm, c.flavor), 7);
+    row.addSpacer(4);
+    addText(row, `${c.count} ${flavorName(c.flavor, short)}`, Font.semiboldRoundedSystemFont(fontSize), C.text, { scale: 0.8 });
+  });
+  return row;
+}
+
+/** Today's split as rows: "● Peppermint ··· 4". */
+function addSplitRows(parent, vm, fontSize) {
+  vm.split.forEach((c, i) => {
+    if (i) parent.addSpacer(2);
+    const row = parent.addStack();
+    row.layoutHorizontally();
+    row.centerAlignContent();
+    addDot(row, flavorColor(vm, c.flavor), 7);
+    row.addSpacer(5);
+    addText(row, flavorName(c.flavor, false), Font.semiboldRoundedSystemFont(fontSize), C.text, { scale: 0.8 });
+    row.addSpacer();
+    addText(row, String(c.count), Font.boldRoundedSystemFont(fontSize), C.text);
+  });
+}
+
 function baseWidget(settings) {
   const w = new ListWidget();
   w.backgroundColor = C.bg;
@@ -457,20 +524,43 @@ function mediumWidget(settings, vm, now) {
   right.cornerRadius = 14;
   right.setPadding(10, 12, 10, 12);
 
-  const avgTitle = right.addStack(); // a row with a spacer, so the card fills the width
-  addText(avgTitle, '7-day average', Font.semiboldRoundedSystemFont(12), C.muted);
-  avgTitle.addSpacer();
-  const avgRow = right.addStack();
-  avgRow.bottomAlignContent();
-  addText(avgRow, fmtAvg(vm.avg), Font.boldRoundedSystemFont(28), C.text);
-  const per = avgRow.addStack();
-  per.setPadding(0, 0, 4, 0);
-  addText(per, vm.avg === null ? '' : ' /day', Font.semiboldRoundedSystemFont(14), C.muted);
-  right.addSpacer(4);
-  addText(right, 'vs prior 7 days', Font.semiboldRoundedSystemFont(12), C.muted);
   const up = vm.change !== null && Math.round(vm.change) > 0;
   const down = vm.change !== null && Math.round(vm.change) < 0;
-  addText(right, fmtChange(vm.change), Font.boldRoundedSystemFont(20), up ? C.alertInk : down ? C.brandInk : C.text);
+  const changeColor = up ? C.alertInk : down ? C.brandInk : C.text;
+  // With today's split (up to 2 rows; letters on one row beyond that), the average and the
+  // change share a row.
+  if (vm.split && vm.split.length) {
+    const titles = right.addStack();
+    addText(titles, '7-day average', Font.semiboldRoundedSystemFont(12), C.muted);
+    titles.addSpacer();
+    addText(titles, 'vs prior', Font.semiboldRoundedSystemFont(12), C.muted);
+    const values = right.addStack();
+    values.bottomAlignContent();
+    addText(values, fmtAvg(vm.avg), Font.boldRoundedSystemFont(24), C.text);
+    const per = values.addStack();
+    per.setPadding(0, 0, 3, 0);
+    addText(per, vm.avg === null ? '' : ' /day', Font.semiboldRoundedSystemFont(13), C.muted);
+    values.addSpacer();
+    const ch = values.addStack();
+    ch.setPadding(0, 0, 2, 0);
+    addText(ch, fmtChange(vm.change), Font.boldRoundedSystemFont(17), changeColor);
+    right.addSpacer(6);
+    if (vm.split.length > 2) addSplitRow(right, vm, 13);
+    else addSplitRows(right, vm, 13);
+  } else {
+    const avgTitle = right.addStack(); // a row with a spacer, so the card fills the width
+    addText(avgTitle, '7-day average', Font.semiboldRoundedSystemFont(12), C.muted);
+    avgTitle.addSpacer();
+    const avgRow = right.addStack();
+  avgRow.bottomAlignContent();
+    addText(avgRow, fmtAvg(vm.avg), Font.boldRoundedSystemFont(28), C.text);
+    const per = avgRow.addStack();
+    per.setPadding(0, 0, 4, 0);
+    addText(per, vm.avg === null ? '' : ' /day', Font.semiboldRoundedSystemFont(14), C.muted);
+    right.addSpacer(4);
+    addText(right, 'vs prior 7 days', Font.semiboldRoundedSystemFont(12), C.muted);
+    addText(right, fmtChange(vm.change), Font.boldRoundedSystemFont(20), changeColor);
+  }
   right.addSpacer();
   if (vm.stale) addText(right, `Offline · as of ${clockTime(vm.stale.at)}`, Font.mediumRoundedSystemFont(11), C.alertInk);
   else if (vm.shortToday !== null) {
@@ -660,7 +750,8 @@ function addRecent(parent, vm, now) {
   const title = sectionTitle(parent, 'Recent', '');
   if (vm.stale) addText(title, `Offline · as of ${clockTime(vm.stale.at)}`, Font.mediumRoundedSystemFont(11), C.alertInk);
   parent.addSpacer(3);
-  const rows = (vm.recent || []).slice(0, vm.shortToday !== null ? RECENT_ROWS - 1 : RECENT_ROWS);
+  const tallTop = vm.shortToday !== null || (vm.split && vm.split.length > 0);
+  const rows = (vm.recent || []).slice(0, tallTop ? RECENT_ROWS - 1 : RECENT_ROWS);
   if (!rows.length) {
     addText(parent, vm.recent ? 'No pieces yet.' : 'Update the gum function to see recent pieces.', Font.mediumRoundedSystemFont(12), C.muted);
     return;
@@ -694,7 +785,13 @@ function largeWidget(settings, vm, now) {
   addCount(left, vm, 38);
   left.addSpacer(4);
   addBar(left, 150, vm.count === null ? 0 : vm.count / vm.limit, vm.over ? C.alert : C.brand);
-  if (vm.shortToday !== null) {
+  // Today's split under the bar; then the short-gap line sits on the right, over the timer.
+  const split = vm.split && vm.split.length > 0;
+  const shortLeft = vm.shortToday !== null && !split;
+  if (split) {
+    left.addSpacer(5);
+    addSplitRow(left, vm, 12);
+  } else if (shortLeft) {
     left.addSpacer(4);
     const n = vm.shortToday;
     addText(left, `${shortGapsText(n)} today`, Font.semiboldRoundedSystemFont(11), n > 0 ? C.alertInk : C.muted);
@@ -706,6 +803,13 @@ function largeWidget(settings, vm, now) {
   pillRow.addSpacer();
   addPill(pillRow, vm);
   right.addSpacer();
+  if (vm.shortToday !== null && !shortLeft) {
+    const n = vm.shortToday;
+    const shortRow = right.addStack();
+    shortRow.addSpacer();
+    addText(shortRow, `${shortGapsText(n)} today`, Font.semiboldRoundedSystemFont(11), n > 0 ? C.alertInk : C.muted);
+    right.addSpacer(3);
+  }
   const quick = quickActive(vm, now);
   const sinceLabel = right.addStack();
   sinceLabel.addSpacer();
@@ -732,8 +836,8 @@ function largeWidget(settings, vm, now) {
   } else {
     addText(sinceRow, 'No pieces yet', Font.semiboldRoundedSystemFont(17), C.text);
   }
-  // The short-gap line under the bar needs a taller top row (and one recent piece fewer).
-  const topH = vm.shortToday !== null ? 86 : 72;
+  // The split or short-gap line under the bar needs a taller top row (and one recent piece fewer).
+  const topH = vm.shortToday !== null || split ? 88 : 72;
   right.size = new Size(140, topH);
   top.size = new Size(0, topH);
 

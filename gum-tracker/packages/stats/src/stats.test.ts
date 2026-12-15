@@ -123,6 +123,20 @@ describe('computeSummary', () => {
       shortest_gap_today_ms: null,
       short_gaps_14d: Array.from({ length: 14 }, (_, i) => ({ date: addDays('2026-12-10', i - 13), count: 0 })),
       quick_repeat_until: null,
+      flavors: ['Peppermint', 'Wintermint'],
+      last_flavor: 'Peppermint',
+      today_by_flavor: [
+        { flavor: 'Peppermint', count: 0 },
+        { flavor: 'Wintermint', count: 0 },
+      ],
+      flavors_14d: Array.from({ length: 14 }, (_, i) => ({
+        date: addDays('2026-12-10', i - 13),
+        count: 0,
+        by_flavor: [
+          { flavor: 'Peppermint', count: 0 },
+          { flavor: 'Wintermint', count: 0 },
+        ],
+      })),
     });
   });
 
@@ -326,7 +340,7 @@ describe('validateLogInput', () => {
   const now = Z('2026-12-10T17:00:00Z');
 
   it('defaults to one piece, now, no note', () => {
-    expect(validateLogInput({}, now)).toEqual({ ok: true, value: { note: null, chewedAtMs: now, count: 1 } });
+    expect(validateLogInput({}, now)).toEqual({ ok: true, value: { note: null, chewedAtMs: now, count: 1, flavor: null } });
     expect(validateLogInput(undefined, now).ok).toBe(true);
   });
 
@@ -472,7 +486,7 @@ describe('computeWidget', () => {
     ];
     const w = computeWidget({ pieces: recent, now, recent });
     expect(w.recent).toHaveLength(5);
-    expect(w.recent[0]).toEqual({ chewed_at: '2026-12-10T16:05:00.000Z', time: '11:05 AM', day: 'Today', note: 'after lunch' });
+    expect(w.recent[0]).toEqual({ chewed_at: '2026-12-10T16:05:00.000Z', time: '11:05 AM', day: 'Today', note: 'after lunch', flavor: null });
     expect(w.recent[1]).toMatchObject({ time: '11:30 PM', day: 'Yesterday', note: null });
     expect(w.recent[2]).toMatchObject({ time: '3:00 PM', day: 'Tue, Dec 8', note: 'driving' });
     expect(w.last_chewed_at).toBe('2026-12-10T16:05:00.000Z');

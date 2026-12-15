@@ -232,7 +232,8 @@ const tests = [
     assert.match(await text(page.locator('.quick-countdown')), /^30-min mark in (30:00|29:5\d)$/);
     // 2:00 PM is now followed by a piece 11 min later: a third short gap today.
     assert.equal(await text(figure(page, 'Short gaps today')), '3');
-    assert.match(await text(dayGroup(page, 'Today').locator('.day-count')), /7 pieces · 3 short gaps/);
+    // The tap carries the switch's flavour (Peppermint, the first, as these settings have none).
+    assert.equal(await text(dayGroup(page, 'Today').locator('.day-count')), '7 pieces · 1 Peppermint · 6 no flavour · 3 short gaps');
   }],
   ['figures: short gaps today, shortest gap today (taps only) next to longest gap today', async ({ page }) => {
     assert.equal(await text(figure(page, 'Short gaps today')), '2');
@@ -263,7 +264,7 @@ const tests = [
     assert.match(await text(page.locator('.chart-caption')), /Red numbers under the days count short gaps: a piece started under 30 min after the one before/);
     await page.getByText('Show as table').click();
     const first = await page.locator('.table-view tbody tr').first().locator('td').allTextContents();
-    assert.deepEqual(first, ['Today', '6', '2']);
+    assert.deepEqual(first, ['Today', '6', '6 no flavour', '2']);
   }],
   ['the edit modal shows the flag; editing the time recalculates everything', async ({ page, db }) => {
     const today = dayGroup(page, 'Today');
@@ -313,7 +314,9 @@ const tests = [
       return w;
     });
     assert.deepEqual([].concat(insert.body).map((r) => r.source), ['backfill', 'backfill']);
-    await until(page, async () => assert.equal(await text(dayGroup(page, 'Today').locator('.day-count')), '8 pieces · 2 short gaps'));
+    await until(page, async () =>
+      assert.equal(await text(dayGroup(page, 'Today').locator('.day-count')), '8 pieces · 2 Peppermint · 6 no flavour · 2 short gaps'),
+    );
   }],
   ['with no pieces the button is normal', async ({ page, db }) => {
     db.pieces.length = 0;

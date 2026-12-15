@@ -56,18 +56,24 @@ export function createRestStore(supabaseUrl: string, secretKey: string, fetchImp
 
   return {
     async getSettings(userId) {
-      const rows = await rest<{ daily_limit: number; quick_repeat_minutes: number }[]>('GET', 'settings', {
-        select: 'daily_limit,quick_repeat_minutes',
+      const rows = await rest<{ daily_limit: number; quick_repeat_minutes: number; flavors: string[]; last_flavor: string | null }[]>('GET', 'settings', {
+        select: 'daily_limit,quick_repeat_minutes,flavors,last_flavor',
         user_id: `eq.${userId}`,
       });
       return rows[0] ?? null;
     },
 
+    async setLastFlavor(userId, flavor) {
+      // Upsert: creates the settings row (with the default list) if there is none yet.
+      await rest<null>('POST', 'settings', { on_conflict: 'user_id' }, { user_id: userId, last_flavor: flavor }, 'resolution=merge-duplicates,return=minimal');
+    },
+
     async listPiecesSince(userId, sinceIso) {
-      const out: { chewed_at: string; source: PieceSource | null }[] = [];
+      type Row = { chewed_at: string; source: PieceSource | null; flavor: string | null };
+      const out: Row[] = [];
       for (let offset = 0; ; offset += PAGE) {
-        const rows = await rest<{ chewed_at: string; source: PieceSource | null }[]>('GET', 'pieces', {
-          select: 'chewed_at,source',
+        const rows = await rest<Row[]>('GET', 'pieces', {
+          select: 'chewed_at,source,flavor',
           user_id: `eq.${userId}`,
           chewed_at: `gte.${sinceIso}`,
           order: 'chewed_at.asc,id.asc',
@@ -84,7 +90,7 @@ export function createRestStore(supabaseUrl: string, secretKey: string, fetchImp
 
     async listRecent(userId, limit) {
       return await rest<PieceRow[]>('GET', 'pieces', {
-        select: 'id,chewed_at,note',
+        select: 'id,chewed_at,note,flavor',
         user_id: `eq.${userId}`,
         order: 'chewed_at.desc,id.desc',
         limit,
@@ -95,7 +101,7 @@ export function createRestStore(supabaseUrl: string, secretKey: string, fetchImp
       return await rest<PieceRow[]>(
         'POST',
         'pieces',
-        { select: 'id,chewed_at,note' },
+        { select: 'id,chewed_at,note,flavor' },
         rows.map((r) => ({ ...r, user_id: userId })),
         'return=representation',
       );
@@ -113,7 +119,7 @@ export function createRestStore(supabaseUrl: string, secretKey: string, fetchImp
       const deleted = await rest<PieceRow[]>(
         'DELETE',
         'pieces',
-        { id: `eq.${latest[0].id}`, user_id: `eq.${userId}`, select: 'id,chewed_at,note' },
+        { id: `eq.${latest[0].id}`, user_id: `eq.${userId}`, select: 'id,chewed_at,note,flavor' },
         undefined,
         'return=representation',
       );

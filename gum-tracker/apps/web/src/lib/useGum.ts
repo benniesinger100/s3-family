@@ -14,7 +14,9 @@ import {
   addDays,
   clampLimit,
   clampQuickRepeat,
+  currentFlavor,
   dateKey,
+  normaliseFlavors,
   startOfDay,
   type PieceSource,
 } from '@gum/stats';
@@ -37,6 +39,9 @@ interface Snapshot {
   limit: number;
   /** Missing in snapshots saved before short gaps existed. */
   quickRepeat?: number;
+  /** Missing in snapshots saved before flavours existed. */
+  flavors?: string[];
+  lastFlavor?: string | null;
   savedAt: number;
 }
 
@@ -57,7 +62,7 @@ function asError(e: PgError | unknown): Error {
 async function fetchPieces(uid: string, sinceIso: string | null): Promise<Piece[]> {
   const out: Piece[] = [];
   for (let from = 0; ; from += PAGE) {
-    let q = supabase.from('pieces').select('id, chewed_at, note, source, created_at').eq('user_id', uid);
+    let q = supabase.from('pieces').select('id, chewed_at, note, source, flavor, created_at').eq('user_id', uid);
     if (sinceIso) q = q.gte('chewed_at', sinceIso);
     const { data, error } = await q
       .order('chewed_at', { ascending: false })
@@ -89,6 +94,8 @@ export function useGum(session: Session, notify: (message: string) => void) {
   const [lastChewedAt, setLastChewedAt] = useState<string | null>(null);
   const [limit, setLimitState] = useState(DEFAULT_DAILY_LIMIT);
   const [quickRepeat, setQuickRepeatState] = useState(DEFAULT_QUICK_REPEAT_MINUTES);
+  const [flavors, setFlavors] = useState<string[]>(() => normaliseFlavors(null));
+  const [lastFlavor, setLastFlavorState] = useState<string | null>(null);
   const [status, setStatus] = useState<'loading' | 'ready'>('loading');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [online, setOnline] = useState(() => navigator.onLine);
@@ -105,6 +112,8 @@ export function useGum(session: Session, notify: (message: string) => void) {
   const limitPending = useRef(false);
   const quickTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const quickPending = useRef(false);
+  /** A flavour picked on this device that the server hasn't stored yet (kept across reloads). */
+  const flavorPending = useRef<string | null>(null);
 
   const reloadQueue = useCallback(async () => {
     const all = await outbox.all();
@@ -119,20 +128,34 @@ export function useGum(session: Session, notify: (message: string) => void) {
         fetchPieces(uid, new Date(sinceMs).toISOString()),
         edgePiece(uid, true),
         edgePiece(uid, false),
-        supabase.from('settings').select('daily_limit, quick_repeat_minutes').eq('user_id', uid).maybeSingle(),
+        supabase.from('settings').select('daily_limit, quick_repeat_minutes, flavors, last_flavor').eq('user_id', uid).maybeSingle(),
       ]);
       if (settings.error) throw asError(settings.error);
       if (seq !== requestSeq.current) return; // a newer refresh is in flight
       const lim = clampLimit(settings.data?.daily_limit ?? DEFAULT_DAILY_LIMIT);
       const quick = clampQuickRepeat(settings.data?.quick_repeat_minutes ?? DEFAULT_QUICK_REPEAT_MINUTES);
+      const list = normaliseFlavors(settings.data?.flavors);
+      const lastF = flavorPending.current ?? ((settings.data?.last_flavor as string | null | undefined) ?? null);
       setServer(pieces);
       setFirstChewedAt(first);
       setLastChewedAt(last);
       if (!limitPending.current) setLimitState(lim);
       if (!quickPending.current) setQuickRepeatState(quick);
+      setFlavors(list);
+      setLastFlavorState(lastF);
       setStatus('ready');
       setLoadError(null);
-      const snap: Snapshot = { server: pieces, since: sinceMs, firstChewedAt: first, lastChewedAt: last, limit: lim, quickRepeat: quick, savedAt: Date.now() };
+      const snap: Snapshot = {
+        server: pieces,
+        since: sinceMs,
+        firstChewedAt: first,
+        lastChewedAt: last,
+        limit: lim,
+        quickRepeat: quick,
+        flavors: list,
+        lastFlavor: lastF,
+        savedAt: Date.now(),
+      };
       void kv.set(`snapshot:${uid}`, snap);
     } catch (e) {
       if (seq !== requestSeq.current) return;
@@ -155,7 +178,7 @@ export function useGum(session: Session, notify: (message: string) => void) {
     const run = (async () => {
       const items = (await outbox.all()).filter((i) => i.user_id === uid);
       if (!items.length || !navigator.onLine) return;
-      const rows = items.map(({ id, user_id, chewed_at, note, source }) => ({ id, user_id, chewed_at, note, source: source ?? 'tap' }));
+      const rows = items.map(({ id, user_id, chewed_at, note, source, flavor }) => ({ id, user_id, chewed_at, note, source: source ?? 'tap', flavor: flavor ?? null }));
       const { error, status: httpStatus } = await supabase
         .from('pieces')
         .upsert(rows, { onConflict: 'id', ignoreDuplicates: true });
@@ -183,6 +206,23 @@ export function useGum(session: Session, notify: (message: string) => void) {
     return run;
   }, [uid, reloadQueue, scheduleRefresh]);
 
+  /** Store the flavour picked on this device as gum.settings.last_flavor; retried when back online. */
+  const saveFlavor = useCallback(async () => {
+    const value = flavorPending.current;
+    if (!value || !navigator.onLine) return;
+    const { error, status: httpStatus } = await supabase.from('settings').upsert({ user_id: uid, last_flavor: value });
+    if (flavorPending.current !== value) return; // picked again meanwhile; that save follows
+    if (!error) {
+      flavorPending.current = null;
+      void kv.set(`flavor-pending:${uid}`, null);
+    } else if (!isTransient(error, httpStatus)) {
+      flavorPending.current = null;
+      void kv.set(`flavor-pending:${uid}`, null);
+      notifyRef.current(`Couldn't save your flavour: ${error.message}`);
+      scheduleRefresh(0);
+    }
+  }, [uid, scheduleRefresh]);
+
   // Startup: show the cached snapshot + queued pieces immediately, then go to the network.
   useEffect(() => {
     let cancelled = false;
@@ -196,17 +236,25 @@ export function useGum(session: Session, notify: (message: string) => void) {
         setLastChewedAt(snap.lastChewedAt);
         setLimitState(snap.limit);
         setQuickRepeatState(clampQuickRepeat(snap.quickRepeat ?? DEFAULT_QUICK_REPEAT_MINUTES));
+        setFlavors(normaliseFlavors(snap.flavors));
+        setLastFlavorState(snap.lastFlavor ?? null);
         setStatus('ready');
+      }
+      const pendingFlavor = await kv.get<string | null>(`flavor-pending:${uid}`);
+      if (pendingFlavor && !cancelled && !flavorPending.current) {
+        flavorPending.current = pendingFlavor;
+        setLastFlavorState(pendingFlavor);
       }
       await reloadQueue();
       if (cancelled) return;
       await flush();
+      await saveFlavor();
       await refresh();
     })();
     return () => {
       cancelled = true;
     };
-  }, [uid, flush, refresh, reloadQueue]);
+  }, [uid, flush, refresh, reloadQueue, saveFlavor]);
 
   // Realtime + reconnect / foreground handling.
   useEffect(() => {
@@ -221,6 +269,7 @@ export function useGum(session: Session, notify: (message: string) => void) {
     const onOnline = () => {
       setOnline(true);
       void flush();
+      void saveFlavor();
       scheduleRefresh(0);
     };
     const onOffline = () => setOnline(false);
@@ -228,13 +277,17 @@ export function useGum(session: Session, notify: (message: string) => void) {
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
         void flush();
+        void saveFlavor();
         scheduleRefresh(0);
       }
     };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     document.addEventListener('visibilitychange', onVisible);
-    const retry = setInterval(() => void flush(), 30_000);
+    const retry = setInterval(() => {
+      void flush();
+      void saveFlavor();
+    }, 30_000);
     return () => {
       void supabase.removeChannel(channel);
       window.removeEventListener('online', onOnline);
@@ -243,13 +296,13 @@ export function useGum(session: Session, notify: (message: string) => void) {
       clearInterval(retry);
       clearTimeout(refreshTimer.current);
     };
-  }, [uid, flush, scheduleRefresh]);
+  }, [uid, flush, saveFlavor, scheduleRefresh]);
 
   const pieces = useMemo<Piece[]>(() => {
     const ids = new Set(server.map((p) => p.id));
     const pending = queued
       .filter((q) => !ids.has(q.id))
-      .map((q) => ({ id: q.id, chewed_at: q.chewed_at, note: q.note, source: q.source ?? 'tap', pending: true }));
+      .map((q) => ({ id: q.id, chewed_at: q.chewed_at, note: q.note, source: q.source ?? 'tap', flavor: q.flavor ?? null, pending: true }));
     return [...pending, ...server].sort((a, b) => Date.parse(b.chewed_at) - Date.parse(a.chewed_at));
   }, [server, queued]);
 
@@ -267,8 +320,11 @@ export function useGum(session: Session, notify: (message: string) => void) {
 
   // ---------------------------------------------------------------- actions
 
+  /** The flavour the switch shows: the one picked last, else the first in the list. */
+  const flavor = currentFlavor(lastFlavor, flavors);
+
   const logPieces = useCallback(
-    async (times: number[], note: string | null = null, source: PieceSource = 'tap'): Promise<string[]> => {
+    async (times: number[], note: string | null, source: PieceSource, pieceFlavor: string | null): Promise<string[]> => {
       const now = new Date().toISOString();
       const items: OutboxItem[] = times.map((ms) => ({
         id: crypto.randomUUID(),
@@ -276,6 +332,7 @@ export function useGum(session: Session, notify: (message: string) => void) {
         chewed_at: new Date(ms).toISOString(),
         note,
         source,
+        flavor: pieceFlavor,
         queued_at: now,
       }));
       await outbox.putMany(items);
@@ -313,7 +370,7 @@ export function useGum(session: Session, notify: (message: string) => void) {
   );
 
   const updatePiece = useCallback(
-    async (id: string, patch: { chewed_at: string; note: string | null }) => {
+    async (id: string, patch: { chewed_at: string; note: string | null; flavor: string | null }) => {
       const q = await isQueued(id);
       if (q) {
         await outbox.putMany([{ ...q, ...patch }]);
@@ -365,6 +422,17 @@ export function useGum(session: Session, notify: (message: string) => void) {
     [uid, scheduleRefresh],
   );
 
+  /** The switch: remembered here at once, and as gum.settings.last_flavor for other devices. */
+  const setFlavor = useCallback(
+    (next: string) => {
+      setLastFlavorState(next);
+      flavorPending.current = next;
+      void kv.set(`flavor-pending:${uid}`, next);
+      void saveFlavor();
+    },
+    [uid, saveFlavor],
+  );
+
   const loadOlder = useCallback(async () => {
     sinceRef.current = sinceRef.current - OLDER_STEP_DAYS * DAY_MS;
     setSince(sinceRef.current);
@@ -374,10 +442,12 @@ export function useGum(session: Session, notify: (message: string) => void) {
   const fetchAll = useCallback(() => fetchPieces(uid, null), [uid]);
 
   const importRows = useCallback(
-    async (rows: { chewed_at: string; note: string | null }[], onProgress?: (done: number) => void) => {
+    async (rows: { chewed_at: string; note: string | null; flavor: string | null }[], onProgress?: (done: number) => void) => {
       let done = 0;
       for (let i = 0; i < rows.length; i += 500) {
-        const batch = rows.slice(i, i + 500).map((r) => ({ user_id: uid, chewed_at: r.chewed_at, note: r.note, source: 'import' as const }));
+        const batch = rows
+          .slice(i, i + 500)
+          .map((r) => ({ user_id: uid, chewed_at: r.chewed_at, note: r.note, flavor: r.flavor, source: 'import' as const }));
         const { error } = await supabase.from('pieces').insert(batch);
         if (error) throw new Error(`Imported ${done} of ${rows.length}, then failed: ${error.message}`);
         done += batch.length;
@@ -394,6 +464,8 @@ export function useGum(session: Session, notify: (message: string) => void) {
     queuedCount: queued.length,
     limit,
     quickRepeat,
+    flavors,
+    flavor,
     status,
     loadError,
     online,
@@ -401,7 +473,7 @@ export function useGum(session: Session, notify: (message: string) => void) {
     since,
     firstMs: bounds.first,
     lastMs: bounds.last,
-    actions: { logPieces, deletePieces, updatePiece, setLimit, setQuickRepeat, loadOlder, fetchAll, importRows, refresh },
+    actions: { logPieces, deletePieces, updatePiece, setLimit, setQuickRepeat, setFlavor, loadOlder, fetchAll, importRows, refresh },
   };
 }
 

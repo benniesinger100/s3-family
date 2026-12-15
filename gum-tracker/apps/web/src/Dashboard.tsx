@@ -1,9 +1,10 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { computeSummary, dailySeries, dateKey, formatDayLabel, gapsForDay, hourHistogram, shortGaps } from '@gum/stats';
+import { computeSummary, dateKey, formatDayLabel, gapsForDay, hourHistogram, shortGaps } from '@gum/stats';
 import { useGum } from './lib/useGum';
 import { useNow } from './lib/useNow';
 import { errorMessage } from './lib/time';
+import { flavorLooks } from './lib/flavors';
 import type { Piece } from './lib/types';
 import { AddPast } from './components/AddPast';
 import { Chart14 } from './components/Chart14';
@@ -39,14 +40,16 @@ export function Dashboard({ session }: { session: Session }) {
         quickRepeatMinutes: gum.quickRepeat,
         firstChewedAt: gum.firstMs,
         lastChewedAt: gum.lastMs,
+        flavors: gum.flavors,
+        lastFlavor: gum.flavor,
       }),
-    [gum.pieces, now, gum.limit, gum.quickRepeat, gum.firstMs, gum.lastMs],
+    [gum.pieces, now, gum.limit, gum.quickRepeat, gum.firstMs, gum.lastMs, gum.flavors, gum.flavor],
   );
+  const looks = useMemo(() => flavorLooks(gum.flavors), [gum.flavors]);
   // Short gaps over every loaded piece, recomputed from timestamps on every change.
   const quickGaps = useMemo(() => shortGaps(gum.pieces, gum.quickRepeat), [gum.pieces, gum.quickRepeat]);
   const quickNextById = useMemo(() => new Map([...quickGaps.next].map(([p, g]) => [p.id, g])), [quickGaps]);
   const gaps = useMemo(() => gapsForDay(gum.pieces, todayKey), [gum.pieces, todayKey]);
-  const series = useMemo(() => dailySeries(gum.pieces, todayKey, 14), [gum.pieces, todayKey]);
   const hist = useMemo(() => hourHistogram(gum.pieces, now, 30), [gum.pieces, now]);
 
   const undo = useCallback(
@@ -67,10 +70,11 @@ export function Dashboard({ session }: { session: Session }) {
   }, []);
 
   async function logNow() {
-    const [id] = await actions.logPieces([Date.now()], null, 'tap');
+    const flavor = gum.flavor;
+    const [id] = await actions.logPieces([Date.now()], null, 'tap', flavor);
     const count = summary.today_count + 1;
     const over = count - summary.daily_limit;
-    show(`Logged · ${count} today${over > 0 ? ` (${over} over)` : ''}`, {
+    show(`Logged ${flavor} · ${count} today${over > 0 ? ` (${over} over)` : ''}`, {
       actions: [
         { label: 'Add note', onClick: () => openEdit(id, true) },
         { label: 'Undo', onClick: () => void undo([id]) },
@@ -78,10 +82,11 @@ export function Dashboard({ session }: { session: Session }) {
     });
   }
 
-  async function addPast(times: number[], note: string | null, chewedAtMs: number) {
-    const ids = await actions.logPieces(times, note, 'backfill');
+  async function addPast(times: number[], note: string | null, chewedAtMs: number, flavor: string | null) {
+    const ids = await actions.logPieces(times, note, 'backfill', flavor);
     const day = formatDayLabel(dateKey(chewedAtMs), todayKey);
-    show(`Added ${ids.length} piece${ids.length === 1 ? '' : 's'} · ${day}`, { actions: [{ label: 'Undo', onClick: () => void undo(ids) }] });
+    const what = `${ids.length}${flavor ? ` ${flavor}` : ''} piece${ids.length === 1 ? '' : 's'}`;
+    show(`Added ${what} · ${day}`, { actions: [{ label: 'Undo', onClick: () => void undo(ids) }] });
   }
 
   const statusPill = !gum.online ? (
@@ -121,11 +126,15 @@ export function Dashboard({ session }: { session: Session }) {
             loading={gum.status === 'loading'}
             quickUntil={summary.quick_repeat_until ? Date.parse(summary.quick_repeat_until) : null}
             quickMinutes={summary.quick_repeat_minutes}
+            flavors={gum.flavors}
+            flavor={gum.flavor}
+            looks={looks}
+            onFlavor={actions.setFlavor}
             onLog={() => void logNow()}
           />
           <TodayCard summary={summary} loading={gum.status === 'loading'} onLimit={actions.setLimit} onQuickRepeat={actions.setQuickRepeat} />
-          <Figures summary={summary} gaps={gaps} />
-          <Chart14 series={series} shortGaps={summary.short_gaps_14d} quickMinutes={summary.quick_repeat_minutes} limit={summary.daily_limit} today={todayKey} />
+          <Figures summary={summary} gaps={gaps} looks={looks} />
+          <Chart14 series={summary.flavors_14d} looks={looks} shortGaps={summary.short_gaps_14d} quickMinutes={summary.quick_repeat_minutes} limit={summary.daily_limit} today={todayKey} />
           <HourStrip hist={hist} />
         </div>
         <div className="col">
@@ -134,13 +143,16 @@ export function Dashboard({ session }: { session: Session }) {
             todayKey={todayKey}
             limit={summary.daily_limit}
             gaps={quickGaps}
+            flavors={gum.flavors}
+            looks={looks}
             online={gum.online}
             onEdit={(p) => setEditing({ piece: p, focusNote: false })}
             onLoadOlder={actions.loadOlder}
           />
-          <AddPast onAdd={addPast} />
+          <AddPast onAdd={addPast} flavors={gum.flavors} flavor={gum.flavor} looks={looks} />
           <DataTools
             online={gum.online}
+            flavors={gum.flavors}
             fetchAll={actions.fetchAll}
             importRows={actions.importRows}
             notify={(m, tone) => show(m, { tone })}
@@ -153,6 +165,8 @@ export function Dashboard({ session }: { session: Session }) {
         focusNote={editing?.focusNote}
         quickNext={editing ? quickNextById.get(editing.piece.id) ?? null : null}
         quickMinutes={summary.quick_repeat_minutes}
+        flavors={gum.flavors}
+        looks={looks}
         onClose={() => setEditing(null)}
         onSave={async (id, patch) => {
           await actions.updatePiece(id, patch);

@@ -7,6 +7,8 @@ import { Modal } from './Modal';
 
 interface Props {
   online: boolean;
+  /** The flavour list, to match the CSV's flavor column against. */
+  flavors: string[];
   fetchAll: () => Promise<Piece[]>;
   importRows: (rows: ImportRow[], onProgress?: (done: number) => void) => Promise<number>;
   notify: (msg: string, tone?: 'default' | 'error') => void;
@@ -18,6 +20,8 @@ interface Plan {
   duplicates: number;
   problems: ImportProblem[];
   notesShortened: number;
+  /** Flavours in the file that aren't in the list, and how many new pieces had one. */
+  unknownFlavors: { count: number; names: string[] };
 }
 
 async function saveFile(name: string, text: string) {
@@ -41,7 +45,7 @@ async function saveFile(name: string, text: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-export function DataTools({ online, fetchAll, importRows, notify }: Props) {
+export function DataTools({ online, flavors, fetchAll, importRows, notify }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [plan, setPlan] = useState<Plan | null>(null);
@@ -62,7 +66,7 @@ export function DataTools({ online, fetchAll, importRows, notify }: Props) {
   async function pickFile(file: File) {
     setBusy('Reading file…');
     try {
-      const parsed = readImport(await file.text(), Date.now());
+      const parsed = readImport(await file.text(), Date.now(), flavors);
       const existing = (await fetchAll()).map((p) => Date.parse(p.chewed_at));
       const { toInsert, duplicates } = planImport(parsed.rows, existing);
       if (!toInsert.length) {
@@ -70,7 +74,14 @@ export function DataTools({ online, fetchAll, importRows, notify }: Props) {
           `Nothing new to import${duplicates ? `: ${duplicates} duplicate${duplicates === 1 ? '' : 's'} skipped` : ''}${parsed.problems.length ? `, ${parsed.problems.length} unreadable row(s)` : ''}.`,
         );
       } else {
-        setPlan({ fileName: file.name, toInsert, duplicates, problems: parsed.problems, notesShortened: parsed.notesShortened });
+        setPlan({
+          fileName: file.name,
+          toInsert,
+          duplicates,
+          problems: parsed.problems,
+          notesShortened: parsed.notesShortened,
+          unknownFlavors: { count: toInsert.filter((r) => r.unknownFlavor).length, names: parsed.unknownFlavors.names },
+        });
       }
     } catch (e) {
       notify(`Couldn't read that file: ${errorMessage(e)}`, 'error');
@@ -102,8 +113,8 @@ export function DataTools({ online, fetchAll, importRows, notify }: Props) {
         Your data
       </h2>
       <p className="muted small">
-        CSV with the header <code>date,time,note,iso</code>. Import uses the <code>iso</code> column and skips pieces
-        with exactly the same time as one you already have.
+        CSV with the header <code>date,time,flavor,note,iso</code>. Import uses the <code>iso</code> column and skips pieces
+        with exactly the same time as one you already have. Files without a <code>flavor</code> column import with no flavour.
       </p>
       <div className="button-row">
         <button type="button" className="btn btn-secondary" onClick={exportCsv} disabled={!!busy || !online}>
@@ -144,6 +155,14 @@ export function DataTools({ online, fetchAll, importRows, notify }: Props) {
                 </li>
               )}
               {plan.notesShortened > 0 && <li>{plan.notesShortened} long note(s) shortened to 140 characters</li>}
+              {plan.unknownFlavors.count > 0 && (
+                <li>
+                  {plan.unknownFlavors.count} piece{plan.unknownFlavors.count === 1 ? '' : 's'} will have no flavour:{' '}
+                  {plan.unknownFlavors.names.slice(0, 3).join(', ')}
+                  {plan.unknownFlavors.names.length > 3 ? '…' : ''} {plan.unknownFlavors.names.length === 1 ? "isn't" : "aren't"} in your
+                  flavour list
+                </li>
+              )}
               {plan.problems.length > 0 && (
                 <li>
                   {plan.problems.length} row{plan.problems.length === 1 ? '' : 's'} skipped:{' '}

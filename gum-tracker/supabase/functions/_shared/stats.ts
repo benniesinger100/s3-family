@@ -53,6 +53,8 @@ export const PIECE_SOURCES: readonly PieceSource[] = ['tap', 'backfill', 'import
 
 export interface SourcedPiece extends PieceLike {
   source?: PieceSource | string | null;
+  /** Gum flavour; null or missing for pieces from before flavours ("No flavour"). */
+  flavor?: string | null;
 }
 
 export interface Summary {
@@ -83,6 +85,14 @@ export interface Summary {
    * backfilled/imported (a tap after it would not be a short gap).
    */
   quick_repeat_until: string | null;
+  /** The flavours to choose from, in display order (gum.settings.flavors). */
+  flavors: string[];
+  /** The current flavour: what a POST /log without a flavor uses (last picked, else the first). */
+  last_flavor: string;
+  /** Today's pieces by flavour (see countByFlavor for the order). */
+  today_by_flavor: FlavorCount[];
+  /** The last 14 days, oldest first, ending with today; every day lists the same flavours. */
+  flavors_14d: FlavorDay[];
 }
 
 // ---------------------------------------------------------------------------
@@ -367,6 +377,10 @@ export interface SummaryInput {
   firstChewedAt?: Instant | null;
   /** Latest piece ever; defaults to max(pieces). */
   lastChewedAt?: Instant | null;
+  /** gum.settings.flavors (defaults to Peppermint, Wintermint). */
+  flavors?: readonly string[] | null;
+  /** gum.settings.last_flavor. */
+  lastFlavor?: string | null;
   tz?: string;
 }
 
@@ -386,6 +400,12 @@ export function computeSummary(input: SummaryInput): Summary {
   const quick = clampQuickRepeat(input.quickRepeatMinutes ?? DEFAULT_QUICK_REPEAT_MINUTES);
   const gaps = shortGaps(input.pieces, quick, tz);
   const until = quickRepeatUntil(input.pieces, input.now, quick);
+  const flavors = normaliseFlavors(input.flavors);
+  const [todayStart, todayEnd] = dayRange(today, tz);
+  const todayPieces = input.pieces.filter((p) => {
+    const ms = toMs(p.chewed_at);
+    return ms >= todayStart && ms < todayEnd;
+  });
 
   return {
     date: today,
@@ -401,6 +421,10 @@ export function computeSummary(input: SummaryInput): Summary {
     shortest_gap_today_ms: gaps.shortestByDay.get(today) ?? null,
     short_gaps_14d: shortGapSeries(gaps, today, SHORT_GAP_DAYS),
     quick_repeat_until: until === null ? null : toIso(until),
+    flavors,
+    last_flavor: currentFlavor(input.lastFlavor, flavors),
+    today_by_flavor: countByFlavor(todayPieces, flavors),
+    flavors_14d: dailyFlavorSeries(input.pieces, today, FLAVOR_DAYS, flavors, tz),
   };
 }
 
@@ -621,6 +645,188 @@ export function shortGapsPhrase(n: number): string {
 }
 
 // ---------------------------------------------------------------------------
+// Flavours
+//
+// gum.settings.flavors is the list to pick from (Peppermint, Wintermint by default) and
+// gum.settings.last_flavor the one picked last. A piece stores the flavour's name as it
+// appears in the list; requests match it case-insensitively. Pieces from before flavours
+// have none ("No flavour"). Counts list the flavours in a fixed order so every chart and
+// message stacks them the same way: the list's order, then flavours no longer in the list
+// (A to Z), then "No flavour" last.
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_FLAVORS: readonly string[] = ['Peppermint', 'Wintermint'];
+export const FLAVOR_MAX = 40;
+/** At most this many flavours in the list (matches the database check). */
+export const MAX_FLAVORS = 12;
+/** Days of flavour counts returned by /summary and /widget. */
+export const FLAVOR_DAYS = 14;
+export const NO_FLAVOR = 'No flavour';
+
+export interface FlavorCount {
+  /** The flavour's name, or null for pieces without one. */
+  flavor: string | null;
+  count: number;
+}
+
+export interface FlavorDay {
+  date: DateKey;
+  /** All pieces that day. */
+  count: number;
+  by_flavor: FlavorCount[];
+}
+
+const flavorKey = (s: string) => s.trim().toLocaleLowerCase('en-US');
+
+/** A clean flavour list: trimmed, no blanks or case-insensitive repeats; the defaults if empty. */
+export function normaliseFlavors(list: unknown): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(list)) {
+    for (const v of list) {
+      if (typeof v !== 'string') continue;
+      const name = v.trim();
+      if (!name || [...name].length > FLAVOR_MAX || seen.has(flavorKey(name))) continue;
+      seen.add(flavorKey(name));
+      out.push(name);
+      if (out.length === MAX_FLAVORS) break;
+    }
+  }
+  return out.length ? out : [...DEFAULT_FLAVORS];
+}
+
+/** The name in `list` that `input` matches, ignoring case and surrounding spaces; else null. */
+export function matchFlavor(input: unknown, list: readonly string[]): string | null {
+  if (typeof input !== 'string' || !input.trim()) return null;
+  const k = flavorKey(input);
+  return list.find((f) => flavorKey(f) === k) ?? null;
+}
+
+/** The flavour to use when none is given: the last one picked if it is still listed, else the first. */
+export function currentFlavor(lastFlavor: string | null | undefined, list: readonly string[]): string {
+  const flavors = list.length ? list : DEFAULT_FLAVORS;
+  return matchFlavor(lastFlavor, flavors) ?? flavors[0];
+}
+
+/** "Peppermint" → "Peppermint"; null/blank → "No flavour". */
+export function flavorLabel(flavor: string | null | undefined): string {
+  return flavor && flavor.trim() ? flavor : NO_FLAVOR;
+}
+
+/**
+ * Short badge text for each flavour in the list: its first letter ("P", "W"), or more letters
+ * when two flavours start the same way ("Pe", "Pi").
+ */
+export function flavorBadges(list: readonly string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const letters = (s: string) => [...s.replace(/[^\p{L}\p{N}]/gu, '')];
+  for (const f of list) {
+    const mine = letters(f);
+    let n = 1;
+    while (
+      n < mine.length &&
+      list.some((o) => o !== f && letters(o).slice(0, n).join('').toLowerCase() === mine.slice(0, n).join('').toLowerCase())
+    ) {
+      n++;
+    }
+    const raw = mine.slice(0, n).join('') || '?';
+    out.set(f, raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase());
+  }
+  return out;
+}
+
+/** Flavours present in `pieces`, in display order: the list, others A to Z, then null. */
+export function flavorKeys(pieces: readonly SourcedPiece[], list: readonly string[]): (string | null)[] {
+  const listed = new Set(list);
+  const others = new Set<string>();
+  let none = false;
+  for (const p of pieces) {
+    if (p.flavor === null || p.flavor === undefined || p.flavor === '') none = true;
+    else if (!listed.has(p.flavor)) others.add(p.flavor);
+  }
+  return [...list, ...[...others].sort((a, b) => a.localeCompare(b)), ...(none ? [null] : [])];
+}
+
+/**
+ * Pieces per flavour. Listed flavours always appear (0 included); flavours no longer in the
+ * list and "No flavour" (null) appear only when some piece has them. Pass `keys` to fix the
+ * set of flavours (zero-filled), e.g. the same columns for every day of a chart.
+ */
+export function countByFlavor(
+  pieces: readonly SourcedPiece[],
+  list: readonly string[],
+  keys: readonly (string | null)[] = flavorKeys(pieces, list),
+): FlavorCount[] {
+  const counts = new Map<string | null, number>(keys.map((k) => [k, 0]));
+  for (const p of pieces) {
+    const k = p.flavor === undefined || p.flavor === '' ? null : p.flavor;
+    if (counts.has(k)) counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  return keys.map((flavor) => ({ flavor, count: counts.get(flavor) ?? 0 }));
+}
+
+/** `days` Toronto days ending at `endKey`, oldest first, each with the same flavours (zero-filled). */
+export function dailyFlavorSeries(
+  pieces: readonly SourcedPiece[],
+  endKey: DateKey,
+  days: number,
+  list: readonly string[],
+  tz: string = TIME_ZONE,
+): FlavorDay[] {
+  const from = startOfDay(addDays(endKey, -(days - 1)), tz);
+  const to = dayRange(endKey, tz)[1];
+  const byDay = new Map<DateKey, SourcedPiece[]>();
+  const inWindow: SourcedPiece[] = [];
+  for (const p of pieces) {
+    const ms = toMs(p.chewed_at);
+    if (!Number.isFinite(ms) || ms < from || ms >= to) continue;
+    inWindow.push(p);
+    const k = dateKey(ms, tz);
+    const arr = byDay.get(k);
+    if (arr) arr.push(p);
+    else byDay.set(k, [p]);
+  }
+  const keys = flavorKeys(inWindow, list);
+  const out: FlavorDay[] = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const date = addDays(endKey, -i);
+    const dayPieces = byDay.get(date) ?? [];
+    out.push({ date, count: dayPieces.length, by_flavor: countByFlavor(dayPieces, list, keys) });
+  }
+  return out;
+}
+
+/**
+ * The flavour parts of a day's summary: ["4 Peppermint", "2 Wintermint", "1 no flavour"].
+ * Empty when no piece that day has a flavour, so days from before flavours read as before.
+ */
+export function flavorParts(counts: readonly FlavorCount[]): string[] {
+  if (!counts.some((c) => c.flavor !== null && c.count > 0)) return [];
+  return counts.filter((c) => c.count > 0).map((c) => `${c.count} ${c.flavor ?? 'no flavour'}`);
+}
+
+/**
+ * Resolve the flavour of a POST /log: a name from the list (any case), or, when none is
+ * given, the current flavour. Anything else is a 400 that lists the choices.
+ */
+export function resolveFlavor(
+  input: string | null | undefined,
+  list: readonly string[],
+  lastFlavor?: string | null,
+): ValidationResult<string> {
+  const flavors = list.length ? list : DEFAULT_FLAVORS;
+  if (input === null || input === undefined || !input.trim()) return { ok: true, value: currentFlavor(lastFlavor, flavors) };
+  const match = matchFlavor(input, flavors);
+  if (match) return { ok: true, value: match };
+  return {
+    ok: false,
+    error: 'invalid_flavor',
+    field: 'flavor',
+    message: `Unknown flavour "${input.trim()}". Use one of: ${flavors.join(', ')}.`,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Input validation (shared by POST /log and the dashboard's forms)
 // ---------------------------------------------------------------------------
 
@@ -641,6 +847,8 @@ export interface LogInput {
   note: string | null;
   chewedAtMs: number;
   count: number;
+  /** The flavour as sent (trimmed), or null when none was given; see resolveFlavor. */
+  flavor: string | null;
 }
 
 export type ValidationResult<T> =
@@ -654,7 +862,7 @@ export function normaliseNote(note: unknown): string | null {
   return t.length ? t : null;
 }
 
-/** Validate the POST /log body: { note?, chewed_at?, count? } (all optional). */
+/** Validate the POST /log body: { note?, chewed_at?, count?, flavor? } (all optional). */
 export function validateLogInput(body: unknown, nowMs: number, tz: string = TIME_ZONE): ValidationResult<LogInput> {
   if (body === null || body === undefined) body = {};
   if (typeof body !== 'object' || Array.isArray(body)) {
@@ -704,7 +912,19 @@ export function validateLogInput(body: unknown, nowMs: number, tz: string = TIME
     count = n;
   }
 
-  return { ok: true, value: { note, chewedAtMs, count } };
+  // flavor: checked against the flavour list by resolveFlavor, which needs the settings.
+  let flavor: string | null = null;
+  if (b.flavor !== undefined && b.flavor !== null) {
+    if (typeof b.flavor !== 'string') {
+      return { ok: false, error: 'invalid_flavor', field: 'flavor', message: 'flavor must be text, e.g. {"flavor": "Peppermint"}.' };
+    }
+    flavor = b.flavor.trim() || null;
+    if (flavor && [...flavor].length > FLAVOR_MAX) {
+      return { ok: false, error: 'invalid_flavor', field: 'flavor', message: `flavor must be ${FLAVOR_MAX} characters or fewer.` };
+    }
+  }
+
+  return { ok: true, value: { note, chewedAtMs, count, flavor } };
 }
 
 // ---------------------------------------------------------------------------
@@ -794,6 +1014,7 @@ export interface RecentPiece {
   /** "Today", "Yesterday" or "Tue, Dec 9". */
   day: string;
   note: string | null;
+  flavor: string | null;
 }
 
 export interface WidgetData extends Summary {
@@ -811,7 +1032,7 @@ export interface WidgetInput extends SummaryInput {
   /** Pieces covering at least the last 30 Toronto days (older ones are ignored). */
   pieces: readonly SourcedPiece[];
   /** The most recent pieces with their notes, newest first. */
-  recent: readonly { chewed_at: Instant; note: string | null }[];
+  recent: readonly { chewed_at: Instant; note: string | null; flavor?: string | null }[];
 }
 
 /** The GET /widget payload: the summary plus the 14-day series, hour histogram and recent pieces. */
@@ -829,6 +1050,7 @@ export function computeWidget(input: WidgetInput): WidgetData {
       time: formatClock(p.chewed_at, tz),
       day: formatDayLabel(dateKey(p.chewed_at, tz), summary.date),
       note: p.note,
+      flavor: p.flavor ?? null,
     })),
   };
 }

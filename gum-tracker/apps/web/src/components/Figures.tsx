@@ -1,10 +1,46 @@
 import { formatDuration, percentChange, type DayGaps, type Summary } from '@gum/stats';
+import { countText, type FlavorLooks } from '../lib/flavors';
 
 function fmtAvg(v: number | null) {
   return v === null ? '–' : v.toFixed(1).replace(/\.0$/, '');
 }
 
-export function Figures({ summary, gaps }: { summary: Summary; gaps: DayGaps }) {
+/** Today's pieces by flavour: a count per flavour (badge + name) and a split bar. */
+function FlavorSplit({ summary, looks }: { summary: Summary; looks: FlavorLooks }) {
+  const counts = summary.today_by_flavor;
+  const total = counts.reduce((a, c) => a + c.count, 0);
+  const words = counts.map((c) => countText(c.count, c.flavor)).join(', ');
+  return (
+    <div className="figure figure-wide">
+      <dt>Today by flavour</dt>
+      <dd className="split-items">
+        {counts.map((c) => {
+          const look = looks(c.flavor);
+          return (
+            <span key={c.flavor ?? ''} className="split-item">
+              <span className={`flavor-badge ${look.cls}`} aria-hidden="true">
+                {look.badge}
+              </span>
+              <span className="split-num">{c.count}</span>
+              {look.label}
+            </span>
+          );
+        })}
+      </dd>
+      <dd>
+        <div className={`split-bar ${total ? '' : 'is-empty'}`} role="img" aria-label={total ? `Today: ${words}` : 'No pieces today yet'}>
+          {counts
+            .filter((c) => c.count > 0)
+            .map((c) => (
+              <span key={c.flavor ?? ''} className={`split-seg ${looks(c.flavor).cls}`} style={{ flexGrow: c.count }} />
+            ))}
+        </div>
+      </dd>
+    </div>
+  );
+}
+
+export function Figures({ summary, gaps, looks }: { summary: Summary; gaps: DayGaps; looks: FlavorLooks }) {
   const change = percentChange(summary.avg_7d, summary.avg_prev_7d);
   const changeText = change === null ? '–' : `${change > 0 ? '+' : change < 0 ? '−' : ''}${Math.abs(Math.round(change))}%`;
   const tone = change === null || Math.round(change) === 0 ? '' : change < 0 ? 'good' : 'bad';
@@ -16,6 +52,7 @@ export function Figures({ summary, gaps }: { summary: Summary; gaps: DayGaps }) 
         Trends
       </h2>
       <dl className="figures">
+        <FlavorSplit summary={summary} looks={looks} />
         <div className="figure">
           <dt>7-day average</dt>
           <dd className="figure-value">

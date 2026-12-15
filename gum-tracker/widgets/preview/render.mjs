@@ -80,6 +80,7 @@ function sampleWidget(now, variant) {
   const ago = [variant === 'quick' ? 20.5 : 52, 140, 255, 410, 1150].map((min) => new Date(now.getTime() - min * 60000));
   const gaps = [1, 0, 2, 0, 0, 1, 0, 0, 3, 0, 1, 2, 0, variant === 'quick' ? 2 : 1];
   const notes = ['after lunch', null, 'meeting', 'driving', 'after dinner'];
+  const tastes = ['Wintermint', 'Peppermint', 'Peppermint', 'Wintermint', null];
   const recent = ago.map((t, i) => {
     const k = dateKey(t);
     return {
@@ -87,9 +88,23 @@ function sampleWidget(now, variant) {
       time: clock(t),
       day: k === today ? 'Today' : 'Yesterday',
       note: notes[i],
+      flavor: tastes[i],
     };
   });
   const todayCount = counts[13];
+  // Today's split: 4 Peppermint + 2 Wintermint; over the limit, one piece has no flavour.
+  const flavors = ['Peppermint', 'Wintermint'];
+  const split = (n, i) => {
+    const out = [
+      { flavor: 'Peppermint', count: Math.ceil(n * 0.6) },
+      { flavor: 'Wintermint', count: n - Math.ceil(n * 0.6) },
+    ];
+    if (variant === 'over' && i === 13) {
+      out[0].count -= 1;
+      out.push({ flavor: null, count: 1 });
+    }
+    return out;
+  };
   return {
     date: today,
     today_count: todayCount,
@@ -108,13 +123,18 @@ function sampleWidget(now, variant) {
     shortest_gap_today_ms: 12 * 60000,
     short_gaps_14d: days.map((d, i) => ({ date: d.date, count: gaps[i] })),
     quick_repeat_until: variant === 'quick' ? new Date(ago[0].getTime() + 30 * 60000).toISOString() : null,
-    message: `${todayCount} today.`,
+    flavors,
+    last_flavor: 'Wintermint',
+    today_by_flavor: split(todayCount, 13),
+    flavors_14d: days.map((d, i) => ({ ...d, by_flavor: split(d.count, i) })),
+    message: `Logged Wintermint. ${todayCount} today.`,
   };
 }
 
 const SUMMARY_FIELDS = [
   'date', 'today_count', 'daily_limit', 'remaining', 'over_limit', 'last_chewed_at', 'avg_7d', 'avg_prev_7d', 'message',
   'quick_repeat_minutes', 'short_gaps_today', 'shortest_gap_today_ms', 'short_gaps_14d', 'quick_repeat_until',
+  'flavors', 'last_flavor', 'today_by_flavor', 'flavors_14d',
 ];
 
 /**
@@ -217,6 +237,11 @@ async function renderOne(context, { family, appearance, mode, files, fetcher }) 
         ...info,
         text: el.innerText.replace(/\s+/g, ' ').trim(),
         images: el.querySelectorAll('img').length,
+        // Flavour dots: 7pt round stacks.
+        dots: [...el.querySelectorAll('*')].filter((n) => {
+          const b = n.getBoundingClientRect();
+          return Math.abs(b.width - 7) < 0.5 && Math.abs(b.height - 7) < 0.5 && getComputedStyle(n).borderRadius !== '0px';
+        }).length,
         outside: outside.map((n) => {
           const b = n.getBoundingClientRect();
           const by = Math.max(r.left - b.left, r.top - b.top, b.right - r.right, b.bottom - r.bottom).toFixed(1);
@@ -299,7 +324,19 @@ try {
         }
         if (family !== 'small' && !LIVE) {
           check(`${name}: shows today's short gaps`, () => assert.match(fresh.text, /\d short gaps? today/));
+          check(`${name}: shows today's split by flavour`, () => {
+            if (variant === 'over') {
+              // Three flavours (one piece has none): letters on one row, still with counts.
+              assert.match(fresh.text, /5 P 3 W 1 none/);
+            } else if (family === 'medium') {
+              assert.match(fresh.text, /Peppermint 4 Wintermint 2/);
+            } else {
+              assert.match(fresh.text, /4 Peppermint 2 Wintermint/);
+            }
+            assert.equal(fresh.dots, variant === 'over' ? 3 : 2, 'a coloured dot per flavour');
+          });
         }
+        if (family === 'small') check(`${name}: no split (no room)`, () => assert.doesNotMatch(fresh.text, /Peppermint|Wintermint/));
         if (variant === 'over' || variant === 'quick') continue;
 
         // Offline: the widget's own cache from the run above, marked stale.
@@ -324,6 +361,7 @@ try {
             assert.deepEqual(log, ['GET /widget (no-widget)', 'GET /summary (no-widget)']);
             assert.match(old.text, /\d+ \/ \d+/);
             assert.match(old.text, /Update the gum function/);
+            assert.match(old.text, /4 Peppermint 2 Wintermint/, "GET /summary carries today's split too");
             assert.deepEqual(old.outside, [], old.outside.join('; '));
           });
         }

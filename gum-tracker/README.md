@@ -3,12 +3,12 @@
 A personal tool for cutting back on chewing gum. Tap once on your iPhone to log a piece, glance at a widget for today's count and the time since your last piece, and use the dashboard for history and trends. Built for exactly one user (you).
 
 <p>
-  <img src="docs/dashboard.png" width="260" alt="Dashboard: timer since last piece, the light-blue New piece button with the blue gum stick, today 6 of 8, trends">
-  <img src="docs/dashboard-trends.png" width="260" alt="Dashboard further down: pieces per day for 14 days with one day over the limit in coral, time of day, history">
+  <img src="docs/dashboard.png" width="260" alt="Dashboard: timer since last piece, the Peppermint / Wintermint switch right above the light-blue New piece button with the blue gum stick, today 6 of 8, trends">
+  <img src="docs/dashboard-trends.png" width="260" alt="Dashboard further down: pieces per day for 14 days stacked by flavour (green Peppermint, blue Wintermint, slate No flavour) with a legend and a dashed limit line, time of day, history with P and W flavour badges">
 </p>
 
-The dashboard is always dark, in the app icon's colours: deep navy, the gum's vibrant blue and its frost light blue, with coral for days over your limit.
-<img src="docs/widget-preview.png" width="520" alt="Scriptable widget preview in light and dark: small (one over the limit in coral, one offline with a Stale mark), medium with the 7-day average, and large with today's count, a 14-day bar chart with a dashed limit line, the time-of-day strip and the most recent pieces">
+The dashboard is always dark, in the app icon's colours: deep navy, the gum's vibrant blue and its frost light blue, with coral for going over your limit and for short gaps. Each [flavour](#flavours) has its own colour: green Peppermint, blue Wintermint.
+<img src="docs/widget-preview.png" width="520" alt="Scriptable widget preview in light and dark: small (one over the limit in coral, one offline with a Stale mark), medium with the 7-day average and today's split by flavour, and large with today's count and split, a 14-day bar chart with a dashed limit line, the time-of-day strip and the most recent pieces">
 
 *Widget preview rendered from `widgets/gum-widget.js` with sample data and a mock of Scriptable's API (`npm run widget:preview`); on the phone it uses the iOS system rounded font.*
 
@@ -18,6 +18,7 @@ The dashboard is always dark, in the app icon's colours: deep navy, the gum's vi
 
 - [How it fits together](#how-it-fits-together)
 - [Short gaps](#short-gaps)
+- [Flavours](#flavours)
 - [Repository layout](#repository-layout)
 - [Local development](#local-development)
 - [Deploy](#deploy)
@@ -36,9 +37,9 @@ Gum Tracker lives in `gum-tracker/` inside the S³ repository and shares S³'s S
 ```
  iPhone                                    Supabase (shared with S³)
  ┌──────────────────────┐  POST /log      ┌────────────────────────────┐
- │ Shortcut "Log gum"   │ ──────────────▶ │ Edge Function "gum"        │
- │ (home-screen widget, │  POST /undo     │  · Bearer GUM_API_TOKEN    │
- │  Back Tap, Action)   │                 │    (constant-time compare) │
+ │ Shortcuts Peppermint │ ──────────────▶ │ Edge Function "gum"        │
+ │ and Wintermint (in a │  POST /undo     │  · Bearer GUM_API_TOKEN    │
+ │ widget, Back Tap)    │                 │    (constant-time compare) │
  ├──────────────────────┤  GET /widget    │  · 30 req/min rate limit   │
  │ Scriptable widget    │ ──────────────▶ │  · service role, scoped to │
  └──────────────────────┘                 │    GUM_OWNER_USER_ID       │
@@ -57,7 +58,7 @@ Gum Tracker lives in `gum-tracker/` inside the S³ repository and shares S³'s S
   - **Secrets:** they're all prefixed `GUM_`.
   - **Migration history:** migrations are tracked in `gum.schema_migrations`, never in the shared migration table.
 - **All "day" logic uses America/Toronto.** Timestamps are stored as `timestamptz` and converted with the IANA zone, so days with a DST change (23 or 25 hours long) count correctly.
-- **Stats** (today's count, 7-day averages, gaps, short gaps, busiest hour) live in one pure TypeScript module, `packages/stats`. The function and the dashboard use the same code, and its unit tests cover Toronto day boundaries, both DST changes, empty data, gaps, and short gaps across midnight, DST, backfills and edits.
+- **Stats** (today's count, 7-day averages, gaps, short gaps, counts by flavour, busiest hour) live in one pure TypeScript module, `packages/stats`. The function and the dashboard use the same code, and its unit tests cover Toronto day boundaries, both DST changes, empty data, gaps, and short gaps across midnight, DST, backfills and edits.
 
 ## Short gaps
 
@@ -70,6 +71,33 @@ A **short gap** is when a piece starts less than **N minutes** after the previou
 - **Trends:** "Short gaps today", and "Shortest gap today" next to "Longest gap today" (tapped pieces only, including the gap from yesterday's last piece; "–" until there is one).
 - **14-day chart:** a small red number under each day with short gaps (also in **Show as table**).
 - **Widget and API:** see below. On the phone the countdown runs on its own; iOS redraws the widget shortly after the mark, so if it's late you may briefly see the countdown at 0:00 counting up.
+
+## Flavours
+
+Each piece can have a flavour. You start with **Peppermint** and **Wintermint**.
+
+- **Data.** `gum.pieces.flavor` is the flavour's name (text, may be empty). `gum.settings.flavors` is the list to pick from, in order (`{Peppermint,Wintermint}` by default), and `gum.settings.last_flavor` is the one picked last; it must be in the list. Pieces from before flavours have none and show as **No flavour** until you edit them.
+- **New piece:** the switch right above the button picks the flavour saved with each tap. Your pick is saved as `last_flavor`, so your other devices and a plain `POST /log` use it too. It works offline: queued pieces keep their flavour, and the pick syncs when you're back online. With three or more flavours, the switch becomes a row of buttons that wraps.
+- **Add past pieces** has its own picker, which starts on the switch's flavour; picking there doesn't change the switch. The **edit screen** shows the piece's flavour by name and can change it, including back to **No flavour**.
+- **History:** each piece has a small badge, a green **P** or a blue **W** (a dashed ring for no flavour). Day headers read "6 pieces · 4 Peppermint · 2 Wintermint · 2 short gaps"; days where no piece has a flavour read as before.
+- **Trends:** "Today by flavour" counts today's pieces per flavour, with a split bar. The 14-day chart stacks each day by flavour (Peppermint at the bottom, then Wintermint, then No flavour), with a legend. The dashed limit line and the red short-gap numbers stay. Days over the limit rise above the line, and the count over today's and the busiest day's column turns coral when over. **Show as table** lists each day's flavours.
+- **Phone:** the **Peppermint** and **Wintermint** Shortcuts each log their flavour ([setup](#4-shortcuts)), and the medium and large widgets show today's split.
+- **API:** `POST /log` takes an optional `flavor` in any case, e.g. `{"flavor": "wintermint"}`. It must be in your list, otherwise the answer is a `400` that names the choices. Without one, it uses `last_flavor`. A tap that names its flavour also becomes `last_flavor`; back-dated or batched pieces don't change it. The message names the flavour: `Logged Wintermint. 4 today (4 left).` `GET /summary` and `GET /widget` add today's and the 14-day counts by flavour, and `last_flavor` ([reference](#api-reference)).
+- **CSV:** export and import have a `flavor` column. Import still accepts files without it.
+
+**Adding a flavour.** In the Supabase SQL editor (the S³ project), run:
+
+```sql
+update gum.settings set flavors = array_append(flavors, 'Spearmint');
+```
+
+It shows up on the dashboard after a reload, and in the API and the widget straight away; then make a Shortcut for it like the other two. You can have up to 12 flavours of up to 40 characters each. The first four get green, blue, amber and purple; any after that are slate. To drop one from the list, run the statement below. Its pieces keep the name and show in slate. If it was the current flavour, the first in the list takes over.
+
+```sql
+update gum.settings
+set flavors = array_remove(flavors, 'Spearmint'),
+    last_flavor = nullif(last_flavor, 'Spearmint');
+```
 
 ## Repository layout
 
@@ -118,11 +146,11 @@ Checks:
 npm test             # stats, Edge Function handler + store, CSV tests, and a check that _shared/stats.ts is in sync
 npm run typecheck
 npm run build        # production build of the PWA into apps/web/dist
-npm run e2e          # sign-in and short gaps in Chromium against a mocked Supabase (no project, no email)
+npm run e2e          # sign-in, short gaps and flavours in Chromium against a mocked Supabase (no project, no email)
 npm run widget:preview   # runs the Scriptable widget in Chromium: every size, light and dark, checked
 ```
 
-`npm run e2e` builds the dashboard into `apps/web/dist-e2e`, serves it, and drives it in a real browser at 390px: the sign-in screen, then short gaps with a frozen clock (the red button and its countdown to the second, flags, day headers, the chart, edits and deletes recalculating, the setting, and backfills not counting). `E2E_SHOTS=<dir> node apps/web/e2e/shortgaps.e2e.mjs` also saves screenshots. It needs Playwright with Chromium, installed locally or globally: `npm i -g playwright && npx playwright install chromium`.
+`npm run e2e` builds the dashboard into `apps/web/dist-e2e`, serves it, and drives it in a real browser at 390px: the sign-in screen, then short gaps with a frozen clock (the red button and its countdown to the second, flags, day headers, the chart, edits and deletes recalculating, the setting, and backfills not counting), then flavours (the switch and `last_flavor` across devices and offline, badges and day headers, the edit screen and **Add past pieces**, today's split, the stacked chart with its legend, tooltip and table, the CSV column, and a third flavour). `E2E_SHOTS=<dir> node apps/web/e2e/shortgaps.e2e.mjs` (or `flavors.e2e.mjs`) also saves screenshots. It needs Playwright with Chromium, installed locally or globally: `npm i -g playwright && npx playwright install chromium`.
 
 **Changing the app icon.** Edit `apps/web/scripts/draw-icon.mjs`, bump `V` in `apps/web/scripts/gen-icons.mjs`, and run `npm run icons -w @gum/web` (needs Playwright with Chromium). It redraws `icons-src/gum-stick.svg` and the in-app mark `src/assets/gum-mark.svg`, and writes the favicon, the 180px Apple touch icon, the 192 and 512 PWA icons, and a maskable 512 whose artwork it shrinks into the 40% safe-zone circle. Then point `index.html` and the manifest in `vite.config.ts` at the new file names and delete the old ones.
 
@@ -276,72 +304,93 @@ If the app says the link was already used or has expired, tap **Send again** and
 What it shows:
 - **Small widget:** today's count against your limit ("3 / 8") with a progress bar, and a timer since your last piece that ticks every second without a refresh. It turns coral when you're over your limit.
 - **Short gaps:** until N minutes (your [short gap](#short-gaps) time) have passed since your last piece, the timer is replaced by a red countdown, "30-min mark in 9:29". After the mark it's the normal timer again.
-- **Medium widget:** adds your 7-day daily average, the change against the 7 days before, and today's short gaps.
-- **Large widget:** a small version of the dashboard. At the top, today's count and bar with today's short gaps, and the time since your last piece ("1 hr, 5 min"), which counts up live (or the red countdown). Then the last 14 days as bars, with a dashed line at your limit, today in solid blue and days over the limit in coral, and each day's short gaps as a small red number under its letter. Below that, the time-of-day strip for the last 30 days (darker means more pieces at that hour), and your 3 most recent pieces with their time and note.
-- **Colours:** the dashboard's navy, blue and coral in dark mode, and a light version in light mode. It follows the phone's appearance.
+- **Medium widget:** adds your 7-day daily average, the change against the 7 days before, today's split by flavour ("● Peppermint 4", "● Wintermint 2") and today's short gaps.
+- **Large widget:** a small version of the dashboard. At the top, today's count and bar with today's split by flavour under it, and on the right today's short gaps and the time since your last piece ("1 hr, 5 min"), which counts up live (or the red countdown). Then the last 14 days as bars, with a dashed line at your limit, today in solid blue and days over the limit in coral, and each day's short gaps as a small red number under its letter. Below that, the time-of-day strip for the last 30 days (darker means more pieces at that hour), and your 3 most recent pieces with their time and note.
+- **Colours:** the dashboard's navy, blue and coral in dark mode, and a light version in light mode. It follows the phone's appearance. Each flavour has a coloured dot next to its name, green for Peppermint and blue for Wintermint, as on the dashboard. With three or more flavours today, the split uses first letters (e.g. "5 P · 3 W · 1 none").
 - **Refresh and offline:** it refreshes about every 15 minutes, just after midnight Toronto time, and just after the N-minute mark. If it can't reach the API, it shows the last good data with a **Stale** mark.
 
 ### 4. Shortcuts
 
-Create these in the **Shortcuts** app. Build "Log gum" first, then duplicate it to make the other two: touch and hold > **Duplicate**, then rename and edit.
+Create these in the **Shortcuts** app. **Peppermint** and **Wintermint** each log a piece of that flavour; **Log gum with note** and **Undo gum** are optional. Build "Peppermint" first, then duplicate it to make the others: touch and hold > **Duplicate**, then rename and edit.
 
-#### "Log gum"
+> **Already have a "Log gum" shortcut?** It keeps working. It sends no flavour, so it logs the flavour you picked last, on the dashboard's switch or with one of the shortcuts below. Keep it (for Back Tap, say) or delete it.
 
-1. Tap **+** to create a shortcut. Tap its name at the top, choose **Rename**, and type `Log gum`.
+#### "Peppermint"
+
+1. Tap **+** to create a shortcut. Tap its name at the top, choose **Rename**, and type `Peppermint`.
 2. Add the action **Get Contents of URL**:
    - **URL:** your API URL followed by `/log`, i.e. `https://<project-ref>.supabase.co/functions/v1/gum/log`
    - Tap the **›** arrow on the action to show its options.
    - **Method:** `POST`
    - **Headers:** tap **Add new header**. Set **Key** to `Authorization` and **Text** to `Bearer ` followed by your token. There's a space after `Bearer`.
-   - **Request Body:** `JSON`, with no fields. An empty body is fine and means "one piece, now".
+   - **Request Body:** `JSON`. Tap **Add new field** > **Text**. Set **Key** to `flavor` and **Text** to `Peppermint`. This sends `{"flavor": "Peppermint"}`: one Peppermint piece, now. Case doesn't matter, but the spelling must match a flavour in your list.
 3. Add **Get Dictionary Value**. It reads *Get Value for Key in Contents of URL*. Tap **Key** and type `message`.
 4. Add **Show Notification**. Replace the "Hello World!" text with the **Dictionary Value** variable, from the bar above the keyboard.
-5. Tap **Done**, then tap the shortcut once to try it. iOS asks whether it may connect to `<project-ref>.supabase.co`; choose **Always Allow**. You'll see a notification like:
+5. Optional: tap the shortcut's icon at the top (or its name > **Choose Icon**) and pick green, to match Peppermint on the dashboard.
+6. Tap **Done**, then tap the shortcut once to try it. iOS asks whether it may connect to `<project-ref>.supabase.co`; choose **Always Allow**. You'll see a notification like:
 
-   > Logged. 3 today (5 left).
+   > Logged Peppermint. 3 today (5 left).
 
-   Over your limit it reads `Logged. 10 today (2 over your limit of 8).`
+   Over your limit it reads `Logged Peppermint. 10 today (2 over your limit of 8).` A misspelt flavour logs nothing and says so: `Unknown flavour "Pepermint". Use one of: Peppermint, Wintermint.`
 
 Every response has a human-readable `message`, including errors, so problems also show up in the notification (for example `Invalid token.`). To build your own text instead, use **Get Dictionary Value** on `today_count` and `remaining`.
 
+#### "Wintermint"
+
+1. Duplicate "Peppermint" and rename it `Wintermint`.
+2. In **Get Contents of URL**, under **Request Body**, change the `flavor` field's text to `Wintermint`.
+3. Optional: make its icon blue.
+
+The notification reads `Logged Wintermint. 4 today (4 left).` Each of the two also makes its flavour the current one, so the dashboard's switch follows.
+
 #### "Log gum with note"
 
-1. Duplicate "Log gum" and rename it `Log gum with note`.
+1. Duplicate "Peppermint" and rename it `Log gum with note`.
 2. Add **Ask for Input** at the top: input type **Text**, prompt `Note`.
 3. In **Get Contents of URL**, under **Request Body** (JSON), tap **Add new field** > **Text**. Set **Key** to `note` and **Value** to the **Provided Input** variable. Notes can be up to 140 characters.
-4. Keep **Get Dictionary Value** (`message`) and **Show Notification** as they are.
+4. Delete the `flavor` field to log the flavour you picked last, or keep it to always log Peppermint.
+5. Keep **Get Dictionary Value** (`message`) and **Show Notification** as they are.
 
 Optional extra body fields: `count` (Number, 1–10 pieces, logged one minute apart) and `chewed_at` (an ISO time, for back-dating; future times are rejected).
 
 #### "Undo gum"
 
-1. Duplicate "Log gum" and rename it `Undo gum`.
-2. Change the URL to end in `/undo` instead of `/log`.
+1. Duplicate "Peppermint" and rename it `Undo gum`.
+2. Change the URL to end in `/undo` instead of `/log`. Undo ignores the body, so you can delete the `flavor` field.
 
-Undo removes the most recent piece logged in the last 10 minutes, and the notification confirms it, for example `Removed the 3:42 PM piece. 2 today (6 left).` If there's nothing that recent, it says so and changes nothing.
+Undo removes the most recent piece logged in the last 10 minutes, and the notification confirms it, for example `Removed the 3:42 PM Peppermint piece. 2 today (6 left).` If there's nothing that recent, it says so and changes nothing.
+
+#### Put both in a "Gum" folder
+
+1. In Shortcuts, go back to the list of folders: tap **Shortcuts** at the top left until you see **All Shortcuts** and your folders.
+2. Tap the **New Folder** button (a folder with a **+**). Name it `Gum`, pick an icon, and tap **Add**.
+3. Open **All Shortcuts**. Touch and hold **Peppermint**, tap **Move**, and pick **Gum**. Do the same for **Wintermint**.
+4. Open **Gum** and drag **Peppermint** before **Wintermint**. The widget shows them in this order.
+
+Leave **Log gum with note** and **Undo gum** outside the folder, so the widget shows just the two flavour buttons. A medium widget fits four, so you can move them in too if you like.
 
 > **Don't share these shortcuts.** They contain your token. If you do share one by mistake, [rotate the token](#rotating-the-api-token).
 
-Siri works automatically: say "Log gum".
+Siri works automatically: say "Peppermint" or "Wintermint".
 
 ### 5. Home Screen widgets
 
 1. Touch and hold an empty area of the Home Screen, then tap **Edit** > **Add Widget**.
-2. **Log gum button:** choose **Shortcuts**, pick the small single-shortcut size, and tap **Add Widget**. While the icons jiggle, tap the widget and set **Shortcut** to **Log gum**. Tapping it now runs the shortcut in place, without opening any app, and the notification confirms the log.
-3. **Glance widget:** **Edit** > **Add Widget** > **Scriptable**, small, medium or large (or several), then **Add Widget**. Tap the widget and set **Script** to **Gum**. Leave **When Interacting** as it is: the script sets its own tap target, the dashboard.
+2. **Gum buttons:** choose **Shortcuts**, swipe to the **medium** size (the one with four shortcuts), and tap **Add Widget**. While the icons jiggle, tap the widget and set **Folder** to **Gum**. It now shows **Peppermint** and **Wintermint** side by side. Tapping one runs it in place, without opening any app, and the notification confirms the log.
+3. **Glance widget:** **Edit** > **Add Widget** > **Scriptable**, small, medium or large (or several), then **Add Widget**. Tap the widget and set **Script** to **Gum**. Leave **When Interacting** as it is: the script sets its own tap target, the dashboard. The medium and large sizes show today's split by flavour.
 4. Optional, Lock Screen: customise the Lock Screen, add a Scriptable widget (rectangular, circular or inline) and pick **Gum**.
 
 ### 6. Back Tap and the Action Button (optional)
 
-- **Back Tap:** **Settings > Accessibility > Touch > Back Tap > Double Tap** (or Triple Tap). Scroll to **Shortcuts** and pick **Log gum**. A double tap on the back of the phone now logs a piece.
-- **Action Button** (iPhone 15 Pro and later): **Settings > Action Button**, swipe to **Shortcut**, tap **Choose a Shortcut** and pick **Log gum**.
+- **Back Tap:** **Settings > Accessibility > Touch > Back Tap > Double Tap** (or Triple Tap). Scroll to **Shortcuts** and pick **Peppermint** or **Wintermint**, or **Log gum** if you kept it, to log whichever flavour you picked last. A double tap on the back of the phone now logs a piece.
+- **Action Button** (iPhone 15 Pro and later): **Settings > Action Button**, swipe to **Shortcut**, tap **Choose a Shortcut** and pick one of the same.
 
 ### 7. Import your old tracker's CSV
 
 1. Save the old export to the Files app.
 2. In the Gum app, scroll to **Your data** and tap **Import CSV**. Pick the file.
 
-The header must be `date,time,note,iso`. Each row's time comes from the `iso` column; if `iso` is empty, `date` + `time` are read as Toronto time. A preview shows how many pieces will be added, how many are duplicates (an exact timestamp you already have) and any rows that couldn't be read. Confirm to import. Importing the same file twice adds nothing.
+The header is `date,time,flavor,note,iso`; the `flavor` and `note` columns are optional, so the old tracker's `date,time,note,iso` works as is (those pieces get no flavour). Each row's time comes from the `iso` column; if `iso` is empty, `date` + `time` are read as Toronto time. A flavour is matched to your list in any case; an empty cell means no flavour. A preview shows how many pieces will be added, how many are duplicates (an exact timestamp you already have), any rows that couldn't be read, and any flavours that aren't in your list (those pieces are imported with no flavour, so add the flavour first if you want to keep it). Confirm to import. Importing the same file twice adds nothing.
 
 **Export CSV** writes the same format, so you can round-trip or back up.
 
@@ -351,7 +400,7 @@ Base URL: `https://<project-ref>.supabase.co/functions/v1/gum`. Every request ne
 
 | Endpoint | Body | Success |
 |---|---|---|
-| `POST /log` | all optional: `{ "note": "after lunch", "chewed_at": "2026-12-09T13:05:00-05:00", "count": 2 }` | `201` with the summary + `logged` (the new rows) + `message` |
+| `POST /log` | all optional: `{ "flavor": "Wintermint", "note": "after lunch", "chewed_at": "2026-12-09T13:05:00-05:00", "count": 2 }` | `201` with the summary + `logged` (the new rows) + `message` |
 | `GET /summary` | – | `200` with the summary + `message` |
 | `GET /widget` | – | `200` with the summary + `days`, `hours`, `hours_days`, `recent` + `message` (everything the Scriptable widget shows, in one call) |
 | `POST /undo` | – | `200` with the summary + `undone` + `message`; `404 nothing_to_undo` if nothing was logged in the last 10 minutes |
@@ -373,6 +422,13 @@ The summary:
   "shortest_gap_today_ms": 720000,
   "short_gaps_14d": [{ "date": "2026-11-27", "count": 0 }, "… 14 days, oldest first, ending today"],
   "quick_repeat_until": "2026-12-10T15:22:10.000Z",
+  "flavors": ["Peppermint", "Wintermint"],
+  "last_flavor": "Wintermint",
+  "today_by_flavor": [{ "flavor": "Peppermint", "count": 2 }, { "flavor": "Wintermint", "count": 1 }],
+  "flavors_14d": [
+    { "date": "2026-11-27", "count": 7, "by_flavor": [{ "flavor": "Peppermint", "count": 4 }, { "flavor": "Wintermint", "count": 3 }] },
+    "… 14 days, oldest first, ending today"
+  ],
   "message": "3 today (5 left). Last piece 42 min ago."
 }
 ```
@@ -384,13 +440,15 @@ The summary:
   "days": [{ "date": "2026-11-27", "count": 7 }, "… 14 days, oldest first, ending today"],
   "hours": [0, 0, 0, 0, 0, 0, 1, 3, 6, 9, 14, 11, 8, 12, 15, 13, 10, 9, 7, 8, 6, 4, 2, 1],
   "hours_days": 30,
-  "recent": [{ "chewed_at": "2026-12-10T19:28:00.000Z", "time": "2:28 PM", "day": "Today", "note": "after lunch" }]
+  "recent": [{ "chewed_at": "2026-12-10T19:28:00.000Z", "time": "2:28 PM", "day": "Today", "note": "after lunch", "flavor": "Peppermint" }]
 }
 ```
 
 - `days` has one entry per Toronto calendar day, zero-filled. `hours` counts pieces by Toronto hour of day (0 = midnight) over the last `hours_days` days. `recent` is your 5 most recent pieces, newest first, with the time and day already formatted for Toronto.
 - `today_count` counts the current Toronto calendar day.
 - Short gaps ([rules](#short-gaps)): `quick_repeat_minutes` is N; `short_gaps_today` counts short gaps whose later piece is today; `shortest_gap_today_ms` is the shortest gap between tapped pieces ending today (`null` without one); `short_gaps_14d` is the count per day for the same 14 days as `days`; `quick_repeat_until` is when the N-minute mark after your last piece is reached, while it is still ahead (`null` once passed, with no pieces, or when the last piece was backfilled).
+- Flavours ([rules](#flavours)): `flavors` is your list, in order. `last_flavor` is the current flavour: the one picked last, or the first in the list if none was. `today_by_flavor` and each day's `by_flavor` in `flavors_14d` count pieces per flavour: every listed flavour, in order, even at 0, then any others, then `null` (no flavour) when there are such pieces. `recent` pieces carry their `flavor` (`null` for none).
+- `flavor` on `POST /log` is matched to your list in any case and saved with the list's spelling. Without it, the pieces get `last_flavor`. A tap (one piece, now) that names a flavour also makes it `last_flavor`.
 - A plain `POST /log` is a tap. With a `chewed_at` more than 2 minutes from now, or a `count` above 1, the pieces are saved as backfill and don't take part in short gaps.
 - `avg_7d` is the mean pieces per day over the 7 full days before today; `avg_prev_7d` is the 7 days before that. Days before your first-ever piece are left out, and days with no pieces after that count as zero. Both are `null` with no history.
 - `count` pieces are logged one minute apart, ending at `chewed_at` (default: now).
@@ -400,7 +458,7 @@ Errors use the shape `{ "error": "<code>", "message": "<human text>" }`:
 
 | Status | Code | When |
 |---|---|---|
-| 400 | `invalid_json`, `invalid_body`, `invalid_note`, `invalid_count`, `invalid_chewed_at`, `future_chewed_at` | bad input (the message says which field and why) |
+| 400 | `invalid_json`, `invalid_body`, `invalid_note`, `invalid_count`, `invalid_chewed_at`, `future_chewed_at`, `invalid_flavor` | bad input (the message says which field and why). For a flavour that isn't in your list, the body also has `"field": "flavor"` and `"flavors"` (the choices), e.g. `Unknown flavour "Spearmint". Use one of: Peppermint, Wintermint.` |
 | 401 | `unauthorized` | missing or wrong token |
 | 403 | `origin_not_allowed` | browser request from an origin other than the dashboard |
 | 404 | `not_found`, `nothing_to_undo` | unknown path, or nothing to undo |
@@ -413,14 +471,15 @@ Example:
 
 ```bash
 curl -s -X POST "$FUNCTION_URL/log" -H "Authorization: Bearer $GUM_API_TOKEN" \
-  -H 'Content-Type: application/json' -d '{"note":"after lunch"}'
+  -H 'Content-Type: application/json' -d '{"flavor":"wintermint","note":"after lunch"}'
 ```
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| Shortcut notification says `Invalid token.` or `Missing token…` | Check the `Authorization` header: `Bearer`, one space, then the token, with no quotes. After a rotation, update all three shortcuts. |
+| Shortcut notification says `Invalid token.` or `Missing token…` | Check the `Authorization` header: `Bearer`, one space, then the token, with no quotes. After a rotation, update every Gum shortcut. |
+| Shortcut notification says `Unknown flavour "…"` | The shortcut's `flavor` field doesn't match a flavour in your list (case doesn't matter, spelling does). Fix the field, or [add the flavour](#flavours). Nothing was logged. |
 | Shortcut runs but no notification appears | **Settings > Notifications > Shortcuts**: allow notifications. |
 | `Too many requests. Try again in Ns.` | More than 30 calls in a minute. Wait a few seconds. |
 | Widget shows **Stale** | It couldn't reach the API (no network, or the Supabase project is paused) and is showing the last good data. It retries every ~15 minutes. **Check token** means the token was rejected: run the script and update it. |
@@ -437,10 +496,10 @@ curl -s -X POST "$FUNCTION_URL/log" -H "Authorization: Bearer $GUM_API_TOKEN" \
 
 ## Security notes
 
-- **Small, revocable token.** The phone holds only your API token. It can log, undo the last 10 minutes, read the summary, and read the widget's view (daily counts and short-gap counts for 14 days, a 30-day time-of-day count and your 5 most recent pieces with their notes), all for your user only. It cannot read the rest of your history, change your settings or touch any other account. Rotating it cuts off the old one immediately.
+- **Small, revocable token.** The phone holds only your API token. It can log, undo the last 10 minutes, read the summary, and read the widget's view (daily counts and short-gap counts for 14 days, a 30-day time-of-day count and your 5 most recent pieces with their notes), all for your user only. It cannot read the rest of your history, change your settings (beyond the current flavour, which a log with a flavour sets) or touch any other account. Rotating it cuts off the old one immediately.
 - **Server-side check.** The Edge Function compares the token in constant time (SHA-256 of both sides, then an XOR loop), uses the service role internally, and scopes every query to `GUM_OWNER_USER_ID`.
 - **Row Level Security.** It is on for every table, with policies limited to `auth.uid() = user_id` for signed-in users. The public (anon) role has no grants at all, and the internal rate-limit table is reachable only by the service role. `scripts/rls-check.sh` proves the anon key can read nothing.
-- **Database checks** back up the API's: notes of at most 140 characters, a daily limit of 1–40, a short-gap time of 5–240 minutes, a `source` of `tap`, `backfill` or `import`, and no times more than 5 minutes in the future.
+- **Database checks** back up the API's: notes of at most 140 characters, a daily limit of 1–40, a short-gap time of 5–240 minutes, a `source` of `tap`, `backfill` or `import`, a flavour of 1–40 characters, a list of 1–12 flavours with the current one in it, and no times more than 5 minutes in the future.
 - **Web security.** CORS allows only the dashboard origin. The dashboard is served with a strict Content-Security-Policy (no inline scripts, connections only to Supabase), `frame-ancestors 'none'`, `nosniff` and a strict referrer policy (`apps/web/vercel.json`).
 - **Pasted sign-in links are never opened.** The app only reads the token out of the link and verifies it with Supabase (`verifyOtp` with `token_hash`). A link for another Supabase project is refused.
 - **No secrets in git.** `.env*` (except the examples), `supabase/functions/.env` and `.vercel/` are ignored. The token is printed once and never stored in the repo.
@@ -454,11 +513,13 @@ You need: the dashboard URL, the API URL (both under **Phone setup & account** o
 - [ ] **Get the token onto the phone** from your password manager, or with `rotate-token.sh --copy` and Universal Clipboard.
 - [ ] **Install Scriptable and paste the script.** Install Scriptable from the App Store. In Gum, go to **Phone setup & account > Copy widget script**. In Scriptable, tap **+**, paste, name it **Gum**, and tap ▶. Paste the API URL, token and dashboard URL, and wait for **Connected**.
 - [ ] **Build the Shortcuts** ([details](#4-shortcuts)):
-  - **Log gum:** Get Contents of URL, `POST …/gum/log`, header `Authorization: Bearer <token>`, JSON body `{}`. Then Get Dictionary Value `message`, then Show Notification. Run it once and choose **Always Allow**.
-  - **Log gum with note:** Ask for Input (Text), then the same request with a JSON field `note` = Provided Input.
-  - **Undo gum:** the same request as Log gum, to `…/gum/undo`.
-- [ ] **Add both widgets.** Home Screen **Edit > Add Widget**:
-  - **Shortcuts** (small) set to **Log gum**.
+  - **Peppermint:** Get Contents of URL, `POST …/gum/log`, header `Authorization: Bearer <token>`, JSON body with a Text field `flavor` = `Peppermint`. Then Get Dictionary Value `message`, then Show Notification. Run it once and choose **Always Allow**.
+  - **Wintermint:** duplicate Peppermint and change the field to `Wintermint`.
+  - Optional: **Log gum with note** (Ask for Input, then a JSON field `note` = Provided Input) and **Undo gum** (the same request to `…/gum/undo`).
+  - An old **Log gum** shortcut keeps working and logs the flavour you picked last.
+- [ ] **Make a Shortcuts folder called Gum** with Peppermint and Wintermint in it (**New Folder**, then touch and hold each > **Move** > **Gum**).
+- [ ] **Add the widgets.** Home Screen **Edit > Add Widget**:
+  - **Shortcuts**, **medium** size, with Folder set to **Gum**: one widget with both buttons.
   - **Scriptable** (small, medium or large) with Script set to **Gum**.
-- [ ] **Optional extras:** Back Tap (**Settings > Accessibility > Touch > Back Tap > Double Tap > Log gum**) and the Action Button (**Settings > Action Button > Shortcut > Log gum**).
+- [ ] **Optional extras:** Back Tap (**Settings > Accessibility > Touch > Back Tap > Double Tap > Peppermint**, say) and the Action Button (**Settings > Action Button > Shortcut**).
 - [ ] **Import your old CSV.** In Gum, go to **Your data > Import CSV**, pick the file, check the preview, and tap **Import**.
