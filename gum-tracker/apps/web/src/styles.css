@@ -31,17 +31,19 @@
   --text: #eaf4ff;
   --muted: #9fb2cc;
   --border: #1d3a63;
-  /* Flavours, in the order of gum.settings.flavors (Peppermint, Wintermint, then two spare
-     slots). Checked for colour-blind separation and contrast on the cards; the letter badges
-     use navy ink on them (6:1 or more). Unlisted flavours are slate, "No flavour" a dim slate
-     (3.4:1, a dashed ring on badges). */
-  --flv-1: #22b386;
-  --flv-2: #5b8ff0;
+  /* Flavours, in the order of gum.settings.flavors: Peppermint dark blue, Wintermint powder
+     blue, then two spare slots. The dark blue is as dark as a blue can be and still stand out
+     on the cards (3:1 or more); it takes white letters (4.9:1), the others navy ink (6:1 or
+     more). Unlisted flavours are a warm grey, kept apart from the powder blue; "No flavour" is
+     a dim slate (3.4:1, a dashed ring on badges). Names or letters always go with the colour. */
+  --flv-1: #3466f0;
+  --flv-2: #9fc6ee;
   --flv-3: #c98b1e;
   --flv-4: #b27be6;
-  --flv-other: #8a9bb8;
+  --flv-other: #8f8a84;
   --flv-none: #5d7193;
   --flv-ink: #06101f;
+  --flv-1-ink: #ffffff;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 12px 30px -14px rgb(0 0 0 / 0.75);
   --radius: 22px;
   --font-display: 'Fredoka', ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
@@ -1067,6 +1069,7 @@ textarea:focus {
 /* ------------------------------------------------------------ flavours */
 .flv-1 {
   --flv: var(--flv-1);
+  --flv-ink: var(--flv-1-ink);
 }
 .flv-2 {
   --flv: var(--flv-2);
@@ -1249,6 +1252,63 @@ textarea:focus {
 .figure-wide {
   grid-column: 1 / -1;
 }
+/* "By flavour": time until next piece (today, 14 days) and pieces per day. */
+.flavor-stats {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 6px 0 8px;
+  font-variant-numeric: tabular-nums;
+}
+.flavor-stats th,
+.flavor-stats td {
+  padding: 7px 3px;
+  text-align: right;
+  white-space: nowrap;
+}
+.flavor-stats thead th {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.2;
+  padding-top: 0;
+  padding-bottom: 4px;
+  vertical-align: bottom;
+}
+.flavor-stats thead tr:first-child th.flavor-stats-group {
+  text-align: center;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+}
+.flavor-stats tbody th {
+  text-align: left;
+  font-weight: 700;
+  color: var(--text);
+  padding-left: 0;
+  font-size: 15px;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.flavor-stats-flavor {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.flavor-stats tbody td {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 16px;
+}
+.flavor-stats tbody tr + tr > * {
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.flavor-stats td:last-child,
+.flavor-stats th.flavor-stats-perday {
+  padding-right: 0;
+}
+.flavor-stats-note {
+  line-height: 1.35;
+}
 .split-items {
   display: flex;
   flex-wrap: wrap;
@@ -1340,6 +1400,10 @@ textarea:focus {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+/* The tooltip is light: ring the swatches so the powder blue still shows on it. */
+.chart-tip .flv-swatch {
+  box-shadow: inset 0 0 0 1px rgb(6 16 31 / 0.45);
 }
 .table-view td.cell-flavors {
   line-height: 1.35;

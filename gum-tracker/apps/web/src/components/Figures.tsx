@@ -40,6 +40,66 @@ function FlavorSplit({ summary, looks }: { summary: Summary; looks: FlavorLooks 
   );
 }
 
+const fmtGap = (ms: number | null) => (ms === null ? '–' : formatDuration(ms));
+
+/**
+ * Per flavour: the average time until the next piece (today and the last 14 days) and pieces
+ * per day over the last 7 full days. A table, so each figure is read with its flavour and column.
+ */
+function FlavorStatsTable({ summary, looks }: { summary: Summary; looks: FlavorLooks }) {
+  const rows = summary.flavor_stats;
+  return (
+    <div className="figure figure-wide">
+      <dt id="flv-stats-h">By flavour</dt>
+      <dd>
+        <table className="flavor-stats" aria-labelledby="flv-stats-h">
+          <thead>
+            <tr>
+              <th rowSpan={2} scope="col">
+                <span className="sr-only">Flavour</span>
+              </th>
+              <th colSpan={2} scope="colgroup" className="flavor-stats-group">
+                Time until next piece
+              </th>
+              <th rowSpan={2} scope="col" className="flavor-stats-perday">
+                Per day
+              </th>
+            </tr>
+            <tr>
+              <th scope="col">Today</th>
+              <th scope="col">14 days</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const look = looks(r.flavor);
+              return (
+                <tr key={r.flavor ?? ''} data-flavor={r.flavor ?? ''}>
+                  <th scope="row">
+                    <span className="flavor-stats-flavor">
+                      <span className={`flavor-badge ${look.cls}`} aria-hidden="true">
+                        {look.badge}
+                      </span>
+                      <span className="flavor-stats-name">{look.label}</span>
+                    </span>
+                  </th>
+                  <td>{fmtGap(r.next_gap_today_ms)}</td>
+                  <td>{fmtGap(r.next_gap_14d_ms)}</td>
+                  <td>{fmtAvg(r.avg_7d)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </dd>
+      <dd className="figure-sub flavor-stats-note">
+        Average time from a piece of that flavour to the next piece of any flavour, tapped pieces on the same day (the
+        overnight gap doesn’t count). Per day: the last 7 full days.
+      </dd>
+    </div>
+  );
+}
+
 export function Figures({ summary, gaps, looks }: { summary: Summary; gaps: DayGaps; looks: FlavorLooks }) {
   const change = percentChange(summary.avg_7d, summary.avg_prev_7d);
   const changeText = change === null ? '–' : `${change > 0 ? '+' : change < 0 ? '−' : ''}${Math.abs(Math.round(change))}%`;
@@ -53,6 +113,7 @@ export function Figures({ summary, gaps, looks }: { summary: Summary; gaps: DayG
       </h2>
       <dl className="figures">
         <FlavorSplit summary={summary} looks={looks} />
+        <FlavorStatsTable summary={summary} looks={looks} />
         <div className="figure">
           <dt>7-day average</dt>
           <dd className="figure-value">

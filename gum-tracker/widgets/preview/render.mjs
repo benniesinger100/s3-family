@@ -134,7 +134,7 @@ function sampleWidget(now, variant) {
 const SUMMARY_FIELDS = [
   'date', 'today_count', 'daily_limit', 'remaining', 'over_limit', 'last_chewed_at', 'avg_7d', 'avg_prev_7d', 'message',
   'quick_repeat_minutes', 'short_gaps_today', 'shortest_gap_today_ms', 'short_gaps_14d', 'quick_repeat_until',
-  'flavors', 'last_flavor', 'today_by_flavor', 'flavors_14d',
+  'flavors', 'last_flavor', 'today_by_flavor', 'flavors_14d', 'flavor_stats',
 ];
 
 /**

@@ -445,6 +445,12 @@ describe('flavours', () => {
         ],
       });
       expect(r.body.flavors_14d[12].by_flavor.find((c: { flavor: string | null }) => c.flavor === null).count).toBe(1);
+      // Time until the next piece goes to the earlier piece's flavour: P -> 1h, W -> 30m.
+      expect(r.body.flavor_stats).toEqual([
+        { flavor: 'Peppermint', avg_7d: 0, next_gap_today_ms: H, next_gaps_today: 1, next_gap_14d_ms: H, next_gaps_14d: 1 },
+        { flavor: 'Wintermint', avg_7d: 0, next_gap_today_ms: 0.5 * H, next_gaps_today: 1, next_gap_14d_ms: 0.5 * H, next_gaps_14d: 1 },
+        { flavor: null, avg_7d: 1, next_gap_today_ms: null, next_gaps_today: 0, next_gap_14d_ms: null, next_gaps_14d: 0 },
+      ]);
     }
     const w = await call('GET', '/widget');
     expect(w.body.recent.map((p: { flavor: string | null }) => p.flavor)).toEqual(['Wintermint', 'Wintermint', 'Peppermint', null]);

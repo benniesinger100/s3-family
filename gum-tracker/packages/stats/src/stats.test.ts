@@ -137,6 +137,14 @@ describe('computeSummary', () => {
           { flavor: 'Wintermint', count: 0 },
         ],
       })),
+      flavor_stats: ['Peppermint', 'Wintermint'].map((flavor) => ({
+        flavor,
+        avg_7d: null,
+        next_gap_today_ms: null,
+        next_gaps_today: 0,
+        next_gap_14d_ms: null,
+        next_gaps_14d: 0,
+      })),
     });
   });
 

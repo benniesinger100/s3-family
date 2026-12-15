@@ -206,3 +206,84 @@ describe('summary and widget fields', () => {
     expect(w.today_by_flavor.map((c) => c.count)).toEqual([2, 1]);
   });
 });
+
+describe('per-flavour stats: pieces per day and time until the next piece', () => {
+  const now = T(D, 20, 0);
+  const H = 3_600_000;
+  const M = 60_000;
+  // Dec 3-9 (the 7 full days before today): Dec 8 has 3P 1W, Dec 9 has 2W 1 none; tracking began Dec 8.
+  // Today (Dec 10): P 9:00, W 10:30, P 11:00, P 13:00; the overnight gap from Dec 9 is not counted.
+  const pieces: SourcedPiece[] = [
+    piece(T('2026-12-08', 9, 0), 'Peppermint'),
+    piece(T('2026-12-08', 11, 0), 'Wintermint'),
+    piece(T('2026-12-08', 12, 0), 'Peppermint'),
+    piece(T('2026-12-08', 15, 0), 'Peppermint'),
+    piece(T('2026-12-09', 10, 0), 'Wintermint'),
+    piece(T('2026-12-09', 14, 0), null),
+    piece(T('2026-12-09', 21, 0), 'Wintermint'),
+    piece(T(D, 9, 0), 'Peppermint'),
+    piece(T(D, 10, 30), 'Wintermint'),
+    piece(T(D, 11, 0), 'Peppermint'),
+    piece(T(D, 13, 0), 'Peppermint'),
+  ];
+  const byFlavor = (s: { flavor_stats: { flavor: string | null }[] }) => new Map(s.flavor_stats.map((f) => [f.flavor, f]));
+
+  it('pieces per day per flavour use the 7-day window from the first tracked day, and add up to avg_7d', () => {
+    const s = computeSummary({ pieces, now, flavors: LIST });
+    expect(s.avg_7d).toBe(3.5); // 7 pieces over Dec 8-9
+    expect(s.flavor_stats.map((f) => [f.flavor, f.avg_7d])).toEqual([
+      ['Peppermint', 1.5],
+      ['Wintermint', 1.5],
+      [null, 0.5],
+    ]);
+    const total = s.flavor_stats.reduce((a, f) => a + (f.avg_7d ?? 0), 0);
+    expect(total).toBeCloseTo(s.avg_7d ?? 0, 5);
+  });
+
+  it('time until the next piece belongs to the earlier piece, today and over 14 days', () => {
+    const f = byFlavor(computeSummary({ pieces, now, flavors: LIST }));
+    // Today: P 9:00 -> 1h30, W 10:30 -> 30m, P 11:00 -> 2h; the last piece's gap is still open.
+    expect(f.get('Peppermint')).toMatchObject({ next_gap_today_ms: 1.75 * H, next_gaps_today: 2 });
+    expect(f.get('Wintermint')).toMatchObject({ next_gap_today_ms: 30 * M, next_gaps_today: 1 });
+    // 14 days add Dec 8 (P 2h, W 1h, P 3h) and Dec 9 (W 4h, none 7h); no overnight gaps.
+    expect(f.get('Peppermint')).toMatchObject({ next_gap_14d_ms: ((1.5 + 2 + 2 + 3) / 4) * H, next_gaps_14d: 4 });
+    expect(f.get('Wintermint')).toMatchObject({ next_gap_14d_ms: ((0.5 + 1 + 4) / 3) * H, next_gaps_14d: 3 });
+    expect(f.get(null)).toMatchObject({ next_gap_today_ms: null, next_gaps_today: 0, next_gap_14d_ms: 7 * H, next_gaps_14d: 1 });
+  });
+
+  it('skips gaps next to backfilled pieces and gaps older than 14 days', () => {
+    const extra: SourcedPiece[] = [
+      { chewed_at: T(D, 13, 30), source: 'backfill', flavor: 'Wintermint' },
+      { chewed_at: T(D, 14, 0), source: 'tap', flavor: 'Wintermint' },
+      piece(T('2026-11-20', 9, 0), 'Wintermint'),
+      piece(T('2026-11-20', 9, 5), 'Wintermint'),
+    ];
+    const f = byFlavor(computeSummary({ pieces: [...pieces, ...extra], now, flavors: LIST }));
+    // P 13:00 -> backfill 13:30 and backfill -> W 14:00 are not counted.
+    expect(f.get('Peppermint')).toMatchObject({ next_gaps_today: 2, next_gaps_14d: 4 });
+    expect(f.get('Wintermint')).toMatchObject({ next_gaps_today: 1, next_gaps_14d: 3 });
+  });
+
+  it('lists the flavours with nothing yet, and nothing for "No flavour" without figures', () => {
+    const s = computeSummary({ pieces: [piece(T(D, 9, 0), 'Wintermint')], now, flavors: LIST });
+    expect(s.flavor_stats).toEqual([
+      { flavor: 'Peppermint', avg_7d: null, next_gap_today_ms: null, next_gaps_today: 0, next_gap_14d_ms: null, next_gaps_14d: 0 },
+      { flavor: 'Wintermint', avg_7d: null, next_gap_today_ms: null, next_gaps_today: 0, next_gap_14d_ms: null, next_gaps_14d: 0 },
+    ]);
+    expect(computeSummary({ pieces: [], now }).flavor_stats.map((f) => f.flavor)).toEqual(LIST);
+  });
+
+  it('a flavour no longer in the list keeps its figures, after the listed ones', () => {
+    const s = computeSummary({ pieces: [piece(T(D, 9, 0), 'Spearmint'), piece(T(D, 9, 45), 'Peppermint')], now, flavors: LIST });
+    expect(s.flavor_stats.map((f) => [f.flavor, f.next_gap_today_ms])).toEqual([
+      ['Peppermint', null],
+      ['Wintermint', null],
+      ['Spearmint', 45 * M],
+    ]);
+  });
+
+  it('the widget payload carries the same figures', () => {
+    const w = computeWidget({ pieces, now, recent: [] , flavors: LIST });
+    expect(w.flavor_stats).toEqual(computeSummary({ pieces, now, flavors: LIST }).flavor_stats);
+  });
+});

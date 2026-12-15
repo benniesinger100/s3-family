@@ -3,11 +3,11 @@
 A personal tool for cutting back on chewing gum. Tap once on your iPhone to log a piece, glance at a widget for today's count and the time since your last piece, and use the dashboard for history and trends. Built for exactly one user (you).
 
 <p>
-  <img src="docs/dashboard.png" width="260" alt="Dashboard: timer since last piece, the Peppermint / Wintermint switch right above the light-blue New piece button with the blue gum stick, today 6 of 8, trends">
-  <img src="docs/dashboard-trends.png" width="260" alt="Dashboard further down: pieces per day for 14 days stacked by flavour (green Peppermint, blue Wintermint, slate No flavour) with a legend and a dashed limit line, time of day, history with P and W flavour badges">
+  <img src="docs/dashboard.png" width="260" alt="Dashboard: timer since last piece, the Peppermint (dark blue) / Wintermint (powder blue) switch right above the light-blue New piece button with the blue gum stick, today 6 of 8, trends">
+  <img src="docs/dashboard-trends.png" width="260" alt="Dashboard further down: pieces per day for 14 days stacked by flavour (dark blue Peppermint, powder blue Wintermint, slate No flavour) with a legend and a dashed limit line, time of day, history with P and W flavour badges">
 </p>
 
-The dashboard is always dark, in the app icon's colours: deep navy, the gum's vibrant blue and its frost light blue, with coral for going over your limit and for short gaps. Each [flavour](#flavours) has its own colour: green Peppermint, blue Wintermint.
+The dashboard is always dark, in the app icon's colours: deep navy, the gum's vibrant blue and its frost light blue, with coral for going over your limit and for short gaps. Each [flavour](#flavours) has its own colour: dark blue Peppermint, powder blue Wintermint.
 <img src="docs/widget-preview.png" width="520" alt="Scriptable widget preview in light and dark: small (one over the limit in coral, one offline with a Stale mark), medium with the 7-day average and today's split by flavour, and large with today's count and split, a 14-day bar chart with a dashed limit line, the time-of-day strip and the most recent pieces">
 
 *Widget preview rendered from `widgets/gum-widget.js` with sample data and a mock of Scriptable's API (`npm run widget:preview`); on the phone it uses the iOS system rounded font.*
@@ -79,10 +79,11 @@ Each piece can have a flavour. You start with **Peppermint** and **Wintermint**.
 - **Data.** `gum.pieces.flavor` is the flavour's name (text, may be empty). `gum.settings.flavors` is the list to pick from, in order (`{Peppermint,Wintermint}` by default), and `gum.settings.last_flavor` is the one picked last; it must be in the list. Pieces from before flavours have none and show as **No flavour** until you edit them.
 - **New piece:** the switch right above the button picks the flavour saved with each tap. Your pick is saved as `last_flavor`, so your other devices and a plain `POST /log` use it too. It works offline: queued pieces keep their flavour, and the pick syncs when you're back online. With three or more flavours, the switch becomes a row of buttons that wraps.
 - **Add past pieces** has its own picker, which starts on the switch's flavour; picking there doesn't change the switch. The **edit screen** shows the piece's flavour by name and can change it, including back to **No flavour**.
-- **History:** each piece has a small badge, a green **P** or a blue **W** (a dashed ring for no flavour). Day headers read "6 pieces · 4 Peppermint · 2 Wintermint · 2 short gaps"; days where no piece has a flavour read as before.
-- **Trends:** "Today by flavour" counts today's pieces per flavour, with a split bar. The 14-day chart stacks each day by flavour (Peppermint at the bottom, then Wintermint, then No flavour), with a legend. The dashed limit line and the red short-gap numbers stay. Days over the limit rise above the line, and the count over today's and the busiest day's column turns coral when over. **Show as table** lists each day's flavours.
+- **History:** each piece has a small badge, a dark blue **P** or a powder blue **W** (a dashed ring for no flavour). Day headers read "6 pieces · 4 Peppermint · 2 Wintermint · 2 short gaps"; days where no piece has a flavour read as before.
+- **Trends:** "Today by flavour" counts today's pieces per flavour, with a split bar. **By flavour** is a small table with, for each flavour, the average **time until the next piece** (today and over the last 14 days) and **pieces per day** (over the same last 7 full days as the 7-day average, so the flavours add up to it). The 14-day chart stacks each day by flavour (Peppermint at the bottom, then Wintermint, then No flavour), with a legend. The dashed limit line and the red short-gap numbers stay. Days over the limit rise above the line, and the count over today's and the busiest day's column turns coral when over. **Show as table** lists each day's flavours.
+- **Time until next piece** is how long a piece lasted before you took the next one: the gap from each piece to the next piece (of any flavour) counts for the earlier piece's flavour. Like short gaps, it uses tapped pieces only, since backfilled times are rough. Only gaps within one day count: the overnight gap after the day's last piece is sleep, not chewing, so today's last piece has no figure yet. For example, Peppermint at 8:00 and Wintermint at 9:30 make 1h 30m for Peppermint.
 - **Phone:** the **Peppermint** and **Wintermint** Shortcuts each log their flavour ([setup](#4-shortcuts)), and the medium and large widgets show today's split.
-- **API:** `POST /log` takes an optional `flavor` in any case, e.g. `{"flavor": "wintermint"}`. It must be in your list, otherwise the answer is a `400` that names the choices. Without one, it uses `last_flavor`. A tap that names its flavour also becomes `last_flavor`; back-dated or batched pieces don't change it. The message names the flavour: `Logged Wintermint. 4 today (4 left).` `GET /summary` and `GET /widget` add today's and the 14-day counts by flavour, and `last_flavor` ([reference](#api-reference)).
+- **API:** `POST /log` takes an optional `flavor` in any case, e.g. `{"flavor": "wintermint"}`. It must be in your list, otherwise the answer is a `400` that names the choices. Without one, it uses `last_flavor`. A tap that names its flavour also becomes `last_flavor`; back-dated or batched pieces don't change it. The message names the flavour: `Logged Wintermint. 4 today (4 left).` `GET /summary` and `GET /widget` add today's and the 14-day counts by flavour, the per-flavour figures (`flavor_stats`) and `last_flavor` ([reference](#api-reference)).
 - **CSV:** export and import have a `flavor` column. Import still accepts files without it.
 
 **Adding a flavour.** In the Supabase SQL editor (the S³ project), run:
@@ -91,7 +92,7 @@ Each piece can have a flavour. You start with **Peppermint** and **Wintermint**.
 update gum.settings set flavors = array_append(flavors, 'Spearmint');
 ```
 
-It shows up on the dashboard after a reload, and in the API and the widget straight away; then make a Shortcut for it like the other two. You can have up to 12 flavours of up to 40 characters each. The first four get green, blue, amber and purple; any after that are slate. To drop one from the list, run the statement below. Its pieces keep the name and show in slate. If it was the current flavour, the first in the list takes over.
+It shows up on the dashboard after a reload, and in the API and the widget straight away; then make a Shortcut for it like the other two. You can have up to 12 flavours of up to 40 characters each. The first four get dark blue, powder blue, amber and purple; any after that are grey. To drop one from the list, run the statement below. Its pieces keep the name and show in grey. If it was the current flavour, the first in the list takes over.
 
 ```sql
 update gum.settings
@@ -306,7 +307,7 @@ What it shows:
 - **Short gaps:** until N minutes (your [short gap](#short-gaps) time) have passed since your last piece, the timer is replaced by a red countdown, "30-min mark in 9:29". After the mark it's the normal timer again.
 - **Medium widget:** adds your 7-day daily average, the change against the 7 days before, today's split by flavour ("● Peppermint 4", "● Wintermint 2") and today's short gaps.
 - **Large widget:** a small version of the dashboard. At the top, today's count and bar with today's split by flavour under it, and on the right today's short gaps and the time since your last piece ("1 hr, 5 min"), which counts up live (or the red countdown). Then the last 14 days as bars, with a dashed line at your limit, today in solid blue and days over the limit in coral, and each day's short gaps as a small red number under its letter. Below that, the time-of-day strip for the last 30 days (darker means more pieces at that hour), and your 3 most recent pieces with their time and note.
-- **Colours:** the dashboard's navy, blue and coral in dark mode, and a light version in light mode. It follows the phone's appearance. Each flavour has a coloured dot next to its name, green for Peppermint and blue for Wintermint, as on the dashboard. With three or more flavours today, the split uses first letters (e.g. "5 P · 3 W · 1 none").
+- **Colours:** the dashboard's navy, blue and coral in dark mode, and a light version in light mode. It follows the phone's appearance. Each flavour has a coloured dot next to its name, dark blue for Peppermint and powder blue for Wintermint, as on the dashboard. With three or more flavours today, the split uses first letters (e.g. "5 P · 3 W · 1 none").
 - **Refresh and offline:** it refreshes about every 15 minutes, just after midnight Toronto time, and just after the N-minute mark. If it can't reach the API, it shows the last good data with a **Stale** mark.
 
 ### 4. Shortcuts
@@ -326,7 +327,7 @@ Create these in the **Shortcuts** app. **Peppermint** and **Wintermint** each lo
    - **Request Body:** `JSON`. Tap **Add new field** > **Text**. Set **Key** to `flavor` and **Text** to `Peppermint`. This sends `{"flavor": "Peppermint"}`: one Peppermint piece, now. Case doesn't matter, but the spelling must match a flavour in your list.
 3. Add **Get Dictionary Value**. It reads *Get Value for Key in Contents of URL*. Tap **Key** and type `message`.
 4. Add **Show Notification**. Replace the "Hello World!" text with the **Dictionary Value** variable, from the bar above the keyboard.
-5. Optional: tap the shortcut's icon at the top (or its name > **Choose Icon**) and pick green, to match Peppermint on the dashboard.
+5. Optional: tap the shortcut's icon at the top (or its name > **Choose Icon**) and pick dark blue, to match Peppermint on the dashboard.
 6. Tap **Done**, then tap the shortcut once to try it. iOS asks whether it may connect to `<project-ref>.supabase.co`; choose **Always Allow**. You'll see a notification like:
 
    > Logged Peppermint. 3 today (5 left).
@@ -339,7 +340,7 @@ Every response has a human-readable `message`, including errors, so problems als
 
 1. Duplicate "Peppermint" and rename it `Wintermint`.
 2. In **Get Contents of URL**, under **Request Body**, change the `flavor` field's text to `Wintermint`.
-3. Optional: make its icon blue.
+3. Optional: make its icon light blue, to match Wintermint's powder blue.
 
 The notification reads `Logged Wintermint. 4 today (4 left).` Each of the two also makes its flavour the current one, so the dashboard's switch follows.
 
@@ -429,6 +430,10 @@ The summary:
     { "date": "2026-11-27", "count": 7, "by_flavor": [{ "flavor": "Peppermint", "count": 4 }, { "flavor": "Wintermint", "count": 3 }] },
     "… 14 days, oldest first, ending today"
   ],
+  "flavor_stats": [
+    { "flavor": "Peppermint", "avg_7d": 3.43, "next_gap_today_ms": 5400000, "next_gaps_today": 1, "next_gap_14d_ms": 6720000, "next_gaps_14d": 31 },
+    { "flavor": "Wintermint", "avg_7d": 2.14, "next_gap_today_ms": 3000000, "next_gaps_today": 1, "next_gap_14d_ms": 7380000, "next_gaps_14d": 19 }
+  ],
   "message": "3 today (5 left). Last piece 42 min ago."
 }
 ```
@@ -448,6 +453,7 @@ The summary:
 - `today_count` counts the current Toronto calendar day.
 - Short gaps ([rules](#short-gaps)): `quick_repeat_minutes` is N; `short_gaps_today` counts short gaps whose later piece is today; `shortest_gap_today_ms` is the shortest gap between tapped pieces ending today (`null` without one); `short_gaps_14d` is the count per day for the same 14 days as `days`; `quick_repeat_until` is when the N-minute mark after your last piece is reached, while it is still ahead (`null` once passed, with no pieces, or when the last piece was backfilled).
 - Flavours ([rules](#flavours)): `flavors` is your list, in order. `last_flavor` is the current flavour: the one picked last, or the first in the list if none was. `today_by_flavor` and each day's `by_flavor` in `flavors_14d` count pieces per flavour: every listed flavour, in order, even at 0, then any others, then `null` (no flavour) when there are such pieces. `recent` pieces carry their `flavor` (`null` for none).
+- `flavor_stats` has one entry per flavour, in the same order (listed flavours always; others and `null` only when they have figures). `avg_7d` is that flavour's pieces per day over the same days as `avg_7d` (`null` when that is). `next_gap_today_ms` and `next_gap_14d_ms` are the average time from a piece of that flavour to the next piece, today and over the last 14 days including today, and `next_gaps_today` and `next_gaps_14d` how many gaps each is over; `null` with none. Only gaps between two tapped pieces on the same Toronto day count.
 - `flavor` on `POST /log` is matched to your list in any case and saved with the list's spelling. Without it, the pieces get `last_flavor`. A tap (one piece, now) that names a flavour also makes it `last_flavor`.
 - A plain `POST /log` is a tap. With a `chewed_at` more than 2 minutes from now, or a `count` above 1, the pieces are saved as backfill and don't take part in short gaps.
 - `avg_7d` is the mean pieces per day over the 7 full days before today; `avg_prev_7d` is the 7 days before that. Days before your first-ever piece are left out, and days with no pieces after that count as zero. Both are `null` with no history.

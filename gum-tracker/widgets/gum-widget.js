@@ -47,16 +47,17 @@ const HEX = {
   alertInk: ['#b23a3a', '#ff8f87'],
   alertSoft: ['#fbe3e1', '#3a1b2b'],
 };
-// Flavour colours in the order of gum.settings.flavors (Peppermint, Wintermint, two spares),
-// as on the dashboard; the light versions are darker so they hold 3:1 on the light background.
-// Unlisted flavours are slate; "No flavour" a dim slate.
+// Flavour colours in the order of gum.settings.flavors (Peppermint dark blue, Wintermint
+// powder blue, two spares), as on the dashboard. In light mode the dark blue goes darker and the
+// powder blue a little deeper so it still shows on white; the name always sits beside the dot.
+// Unlisted flavours are a warm grey; "No flavour" a dim slate.
 const FLAVOR_HEX = [
-  ['#13916b', '#22b386'],
-  ['#3f74d8', '#5b8ff0'],
+  ['#1f4bb8', '#3466f0'],
+  ['#76b0ee', '#9fc6ee'],
   ['#a8700f', '#c98b1e'],
   ['#8a55c9', '#b27be6'],
 ];
-const FLAVOR_OTHER = ['#64779a', '#8a9bb8'];
+const FLAVOR_OTHER = ['#807a72', '#8f8a84'];
 const FLAVOR_NONE = ['#7a8aa4', '#5d7193'];
 const BRAND = '#2f6bd2'; // the gum's vibrant blue: bars, fills
 const ALERT = '#c94848'; // coral: over the limit

@@ -252,6 +252,10 @@ const tests = [
   ['picking Peppermint saves last_flavor, and each tap saves the flavour with the piece', async ({ page, db }) => {
     await radio(hero(page), P).check();
     await until(page, () => assert.deepEqual(writes(db, 'settings').at(-1)?.body, { user_id: USER_ID, last_flavor: P }));
+    // The chosen side fills with the flavour's colour: dark blue with white text for Peppermint.
+    const face = (v) => radio(hero(page), v).locator('xpath=following-sibling::*[1]');
+    const look = (loc) => loc.evaluate((e) => [getComputedStyle(e).backgroundColor, getComputedStyle(e).color]);
+    await until(page, async () => assert.deepEqual(await look(face(P)), ['rgb(52, 102, 240)', 'rgb(255, 255, 255)']));
     await page.locator('.new-piece').click();
     const insert = await until(page, () => {
       const w = writes(db, 'pieces')[0];
@@ -265,6 +269,7 @@ const tests = [
     await until(page, async () => assert.equal(await text(dayGroup(page, 'Today').locator('.day-count')), '7 pieces · 5 Peppermint · 2 Wintermint · 2 short gaps'));
     // Back to Wintermint: the next tap is Wintermint.
     await radio(hero(page), W).check();
+    await until(page, async () => assert.deepEqual(await look(face(W)), ['rgb(159, 198, 238)', 'rgb(6, 16, 31)']));
     await page.locator('.new-piece').click();
     await until(page, () => assert.equal([].concat(writes(db, 'pieces')[1]?.body ?? [])[0]?.flavor, W));
     await until(page, () => assert.equal(db.settings[0].last_flavor, W));
@@ -299,10 +304,12 @@ const tests = [
     assert.deepEqual(badges, ['P', 'W', 'P', 'W', 'P', 'P']); // newest first
     assert.match(await row(today, '10:00 AM').getAttribute('aria-label'), /^10:00 AM, Wintermint, meeting\. Edit$/);
     assert.match(await row(today, '12:00 PM').getAttribute('aria-label'), /^12:00 PM, Peppermint, after lunch, short gap/);
-    // Distinct colours from the navy theme, letters in navy ink.
-    const colours = await today.locator('.piece-row .flavor-badge').evaluateAll((els) => els.map((e) => [getComputedStyle(e).backgroundColor, getComputedStyle(e).color]));
-    assert.deepEqual(new Set(colours.map((c) => c[0])), new Set(['rgb(34, 179, 134)', 'rgb(91, 143, 240)']));
-    assert.ok(colours.every((c) => c[1] === 'rgb(6, 16, 31)'));
+    // Peppermint dark blue with white letters, Wintermint powder blue with navy letters.
+    const colours = await today.locator('.piece-row .flavor-badge').evaluateAll((els) => els.map((e) => [e.textContent, getComputedStyle(e).backgroundColor, getComputedStyle(e).color]));
+    assert.deepEqual(
+      new Set(colours.map((c) => c.join(' '))),
+      new Set(['P rgb(52, 102, 240) rgb(255, 255, 255)', 'W rgb(159, 198, 238) rgb(6, 16, 31)']),
+    );
     // A day with one unflavoured piece; a day from before flavours reads as it used to.
     assert.equal(await text(dayGroup(page, 'Sun, Dec 13').locator('.day-count')), '5 pieces · 3 Peppermint · 1 Wintermint · 1 no flavour');
     await page.getByRole('button', { name: 'Show more days' }).click();
@@ -364,6 +371,28 @@ const tests = [
     assert.deepEqual(grow, ['4', '2']);
     assert.equal(await tile.locator('.split-bar').getAttribute('aria-label'), 'Today: 4 Peppermint, 2 Wintermint');
   }],
+  ['figures: time until the next piece and pieces per day, by flavour', async ({ page }) => {
+    const tile = page.locator('.figure', { has: page.locator('dt', { hasText: /^By flavour$/ }) });
+    const table = tile.getByRole('table', { name: 'By flavour' });
+    const cells = await table.locator('tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.children].map((c) => c.innerText.replace(/\s+/g, ' ').trim())));
+    // Today: P 8:00 -> 20m, 8:20 -> 1h40, 12:00 -> 10m (43m); W 10:00 -> 2h, 12:10 -> 1h50 (1h 55m).
+    // 14 days add hourly pieces: P 18 more 1h gaps (57m), W 15 (1h 06m), no flavour 31 (1h 00m).
+    // Per day, Dec 8-14: 22 P, 18 W and 1 no flavour over 7 days.
+    assert.deepEqual(cells, [
+      ['P Peppermint', '43m', '57m', '3.1'],
+      ['W Wintermint', '1h 55m', '1h 06m', '2.6'],
+      ['No flavour', '–', '1h 00m', '0.1'],
+    ]);
+    // Headers name each column for screen readers: the group, Today / 14 days, Per day.
+    const heads = await table.locator('thead th').allInnerTexts();
+    assert.deepEqual(heads.map((h) => h.trim()), ['Flavour', 'Time until next piece', 'Per day', 'Today', '14 days']);
+    assert.match(await text(tile.locator('.flavor-stats-note')), /overnight gap doesn’t count/);
+    // Fits the phone: no sideways scroll inside the tile, and names are never split mid-word.
+    const [tw, cw] = await tile.evaluate((el) => [el.scrollWidth, el.clientWidth]);
+    assert.ok(tw <= cw, `fits (${tw} > ${cw})`);
+    const lines = await table.locator('.flavor-stats-name').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight || '20'))));
+    assert.ok(lines.every((n) => n === 1), `one line each (${lines})`);
+  }],
   ['14-day chart: stacked by flavour with a legend, the limit line and short-gap numbers', async ({ page }) => {
     assert.equal(await page.locator('.bar-g').count(), 14);
     // Today (last column): Peppermint at the bottom, Wintermint on top, 4:2, with a 2px gap.
@@ -374,8 +403,8 @@ const tests = [
     const hP = today[0].bottom - today[0].top + 1;
     const hW = today[1].bottom - today[1].top + 1;
     assert.ok(Math.abs(hP / hW - 2) < 0.15, `4:2 (${hP}:${hW})`);
-    assert.equal(today[0].fill, 'rgb(34, 179, 134)');
-    assert.equal(today[1].fill, 'rgb(91, 143, 240)');
+    assert.equal(today[0].fill, 'rgb(52, 102, 240)');
+    assert.equal(today[1].fill, 'rgb(159, 198, 238)');
     // Dec 13 stacks No flavour on top; Dec 2–7 are all No flavour; Dec 10 all Wintermint.
     assert.deepEqual((await segments(page, 11)).map((s) => s.flavor), [P, W, '']);
     assert.deepEqual((await segments(page, 0)).map((s) => s.flavor), ['']);

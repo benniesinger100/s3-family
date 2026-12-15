@@ -93,6 +93,8 @@ export interface Summary {
   today_by_flavor: FlavorCount[];
   /** The last 14 days, oldest first, ending with today; every day lists the same flavours. */
   flavors_14d: FlavorDay[];
+  /** Per flavour: pieces per day and the average time until the next piece (see flavorStats). */
+  flavor_stats: FlavorStats[];
 }
 
 // ---------------------------------------------------------------------------
@@ -425,6 +427,7 @@ export function computeSummary(input: SummaryInput): Summary {
     last_flavor: currentFlavor(input.lastFlavor, flavors),
     today_by_flavor: countByFlavor(todayPieces, flavors),
     flavors_14d: dailyFlavorSeries(input.pieces, today, FLAVOR_DAYS, flavors, tz),
+    flavor_stats: flavorStats({ pieces: input.pieces, gaps: gaps.gaps, today, firstKey, list: flavors, tz }),
   };
 }
 
@@ -676,6 +679,21 @@ export interface FlavorDay {
   by_flavor: FlavorCount[];
 }
 
+/** One flavour's figures in the summary (see flavorStats). */
+export interface FlavorStats {
+  /** The flavour's name, or null for pieces without one. */
+  flavor: string | null;
+  /** Pieces of this flavour per day over the same 7 full days as avg_7d (null when avg_7d is). */
+  avg_7d: number | null;
+  /** Mean time from a piece of this flavour to the next piece, today, in ms (null with none yet). */
+  next_gap_today_ms: number | null;
+  /** How many gaps that mean is over. */
+  next_gaps_today: number;
+  /** The same over the last 14 days, today included. */
+  next_gap_14d_ms: number | null;
+  next_gaps_14d: number;
+}
+
 const flavorKey = (s: string) => s.trim().toLocaleLowerCase('en-US');
 
 /** A clean flavour list: trimmed, no blanks or case-insensitive repeats; the defaults if empty. */
@@ -763,6 +781,81 @@ export function countByFlavor(
     if (counts.has(k)) counts.set(k, (counts.get(k) ?? 0) + 1);
   }
   return keys.map((flavor) => ({ flavor, count: counts.get(flavor) ?? 0 }));
+}
+
+/** A piece's flavour as a key: null for none (null, missing or ''). */
+const flavorOf = (p: SourcedPiece): string | null => (p.flavor === null || p.flavor === undefined || p.flavor === '' ? null : p.flavor);
+
+export interface FlavorStatsInput {
+  pieces: readonly SourcedPiece[];
+  /** The gaps from shortGaps(pieces): tapped pieces only. */
+  gaps: readonly Gap<SourcedPiece>[];
+  /** Today's Toronto date. */
+  today: DateKey;
+  /** Toronto date of the first piece ever (days before it don't count towards averages). */
+  firstKey: DateKey | null;
+  list: readonly string[];
+  tz?: string;
+}
+
+/**
+ * Per flavour: pieces per day (the same window as avg_7d, so the flavours add up to it) and the
+ * average time until the next piece, for today and the last 14 days. A gap belongs to the
+ * flavour of the piece it starts from, whatever the next piece is. Only gaps between two tapped
+ * pieces count (backfilled times are rough, as for short gaps), and only gaps that start and
+ * end on the same Toronto day: the overnight gap after the day's last piece is sleep, not chewing.
+ * Listed flavours always appear; others and "No flavour" (null) only when they have figures.
+ */
+export function flavorStats(input: FlavorStatsInput): FlavorStats[] {
+  const tz = input.tz ?? TIME_ZONE;
+  const { today, firstKey, list } = input;
+
+  // Pieces per day: the 7 full days before today, from the first tracked day on.
+  const fromKey = addDays(today, -7);
+  const toKey = addDays(today, -1);
+  const start = firstKey === null ? null : firstKey > fromKey ? firstKey : fromKey;
+  const days = start === null || start > toKey ? 0 : daysBetween(start, toKey) + 1;
+  const avgPieces: SourcedPiece[] = [];
+  if (days > 0 && start !== null) {
+    const from = startOfDay(start, tz);
+    const to = dayRange(toKey, tz)[1];
+    for (const p of input.pieces) {
+      const ms = toMs(p.chewed_at);
+      if (Number.isFinite(ms) && ms >= from && ms < to) avgPieces.push(p);
+    }
+  }
+
+  // Time until the next piece: same-day gaps whose later piece is in the last 14 days.
+  const gapFrom = addDays(today, -(FLAVOR_DAYS - 1));
+  const gaps = input.gaps.filter((g) => g.day >= gapFrom && g.day <= today && dateKey(toMs(g.from.chewed_at), tz) === g.day);
+
+  const keys = flavorKeys([...avgPieces, ...gaps.map((g) => g.from)], list);
+  const perDay = new Map<string | null, number>(keys.map((k) => [k, 0]));
+  for (const p of avgPieces) perDay.set(flavorOf(p), (perDay.get(flavorOf(p)) ?? 0) + 1);
+  const sums = (onlyToday: boolean) => {
+    const out = new Map<string | null, { total: number; n: number }>();
+    for (const g of gaps) {
+      if (onlyToday && g.day !== today) continue;
+      const k = flavorOf(g.from);
+      const acc = out.get(k) ?? { total: 0, n: 0 };
+      acc.total += g.ms;
+      acc.n += 1;
+      out.set(k, acc);
+    }
+    return out;
+  };
+  const todaySums = sums(true);
+  const allSums = sums(false);
+  const mean = (acc: { total: number; n: number } | undefined) => (acc && acc.n ? Math.round(acc.total / acc.n) : null);
+
+  return keys.map((flavor) => ({
+    flavor,
+    avg_7d: days > 0 ? round2((perDay.get(flavor) ?? 0) / days) : null,
+    next_gap_today_ms: mean(todaySums.get(flavor)),
+    next_gaps_today: todaySums.get(flavor)?.n ?? 0,
+    next_gap_14d_ms: mean(allSums.get(flavor)),
+    next_gaps_14d: allSums.get(flavor)?.n ?? 0,
+  }));
 }
 
 /** `days` Toronto days ending at `endKey`, oldest first, each with the same flavours (zero-filled). */
